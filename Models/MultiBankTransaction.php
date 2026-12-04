@@ -24,7 +24,10 @@ class MultiBankTransaction extends Model
         'user_id',
         'bank_account_name',
         'amount',
+        'submitted_amount',
+        'invoice_total',
         'currency',
+        'is_partial',
         'transaction_id',
         'sender_name',
         'sender_account',
@@ -38,8 +41,11 @@ class MultiBankTransaction extends Model
     ];
 
     protected $casts = [
-        'amount' => 'decimal:2',
-        'reviewed_at' => 'datetime',
+        'amount'           => 'decimal:2',
+        'submitted_amount' => 'decimal:2',
+        'invoice_total'    => 'decimal:2',
+        'is_partial'       => 'boolean',
+        'reviewed_at'      => 'datetime',
     ];
 
     protected $appends = [
@@ -224,11 +230,48 @@ class MultiBankTransaction extends Model
         return $this->status === self::STATUS_FLAGGED;
     }
 
+    public function isPartial(): bool
+    {
+        return (bool) ($this->is_partial ?? false);
+    }
+
+    /**
+     * Total verified amount recorded in MultiBankQR for a given invoice.
+     */
+    public static function getVerifiedAmountForInvoice(int $invoiceId): float
+    {
+        try {
+            return (float) static::where('invoice_id', $invoiceId)
+                ->whereIn('status', [self::STATUS_VERIFIED, 'approved', 'paid'])
+                ->sum('amount');
+        } catch (\Throwable $e) {
+            return 0.0;
+        }
+    }
+
+    /**
+     * Total amount currently awaiting verification for a given invoice.
+     */
+    public static function getPendingAmountForInvoice(int $invoiceId): float
+    {
+        try {
+            return (float) static::where('invoice_id', $invoiceId)
+                ->whereIn('status', [self::STATUS_PENDING_VERIFICATION, 'pending', 'under_review'])
+                ->sum('amount');
+        } catch (\Throwable $e) {
+            return 0.0;
+        }
+    }
+
     /**
      * Exact lifecycle status label.
      */
     public function getStatusLabel(): string
     {
+        if ($this->isVerified() && $this->isPartial()) {
+            return 'Verified (Partial)';
+        }
+
         return match ($this->status) {
             self::STATUS_PENDING_PAYMENT      => 'Pending Payment',
             self::STATUS_PENDING_VERIFICATION => 'Pending Verification',

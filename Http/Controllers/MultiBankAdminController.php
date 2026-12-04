@@ -268,27 +268,82 @@ class MultiBankAdminController extends Controller
     }
 
     /**
-     * Approve transaction manually and mark the invoice as PAID.
+     * Approve transaction manually (full, partial, or downgrade-adjusted) and record payment on the invoice.
      * Status transition: Pending Verification -> Verified.
      */
     public function approve(Request $request, $id)
     {
         $this->authorizeAdmin();
 
+        $request->validate([
+            'approved_amount' => ['nullable', 'numeric', 'min:0.01'],
+            'admin_notes'     => ['nullable', 'string', 'max:500'],
+        ]);
+
         $id = (int) $id;
         $transaction = MultiBankTransaction::findOrFail($id);
-        $adminId = $this->getAdminUser()?->id ?? auth()->id();
 
-        $success = PaymentApprovalService::approve($transaction, $adminId);
+        if ($transaction->isVerified()) {
+            $msg = "Transaction #{$transaction->id} is already verified.";
+            if ($request->wantsJson()) {
+                return response()->json(['success' => false, 'message' => $msg], 422);
+            }
+            return redirect()->back()->with('error', $msg);
+        }
+
+        $adminId = $this->getAdminUser()?->id ?? auth()->id();
+        $approvedAmount = $request->filled('approved_amount')
+            ? round((float) $request->input('approved_amount'), 2)
+            : null;
+        $adminNote = $request->filled('admin_notes')
+            ? strip_tags(trim((string) $request->input('admin_notes')))
+            : null;
+
+        $success = PaymentApprovalService::approve($transaction, $adminId, $approvedAmount, $adminNote);
+
+        $invoiceRemaining = null;
+        $invoicePaid = false;
+        if ($success) {
+            $transaction->refresh();
+            try {
+                $invoiceClass = '\App\Models\Invoice';
+                if (class_exists($invoiceClass)) {
+                    $inv = $invoiceClass::find($transaction->invoice_id);
+                    if ($inv) {
+                        $breakdown = PaymentApprovalService::calculateInvoiceBreakdown($inv);
+                        $invoiceRemaining = $breakdown['remaining_due'];
+                        $invoicePaid = $breakdown['is_paid'];
+                    }
+                }
+            } catch (\Throwable $e) {}
+        }
+
+        $currency = $transaction->currency ?: 'PKR';
+        $formattedAmt = number_format((float) $transaction->amount, 2);
+        if (!$success) {
+            $message = 'Failed to approve invoice.';
+        } elseif ($transaction->isPartial() || ($invoiceRemaining !== null && $invoiceRemaining > 0.01)) {
+            $remText = $invoiceRemaining !== null ? " Remaining due: {$currency} " . number_format($invoiceRemaining, 2) . '.' : '';
+            $message = "Partial payment of {$currency} {$formattedAmt} verified for Invoice #{$transaction->invoice_id}.{$remText}";
+        } else {
+            $message = "Invoice #{$transaction->invoice_id} manually verified and marked as PAID!";
+        }
 
         if ($request->wantsJson()) {
             return response()->json([
-                'success' => $success,
-                'message' => $success ? "Invoice #{$transaction->invoice_id} manually verified and marked as PAID!" : 'Failed to approve invoice.',
+                'success'           => $success,
+                'message'           => $message,
+                'status'            => $transaction->status,
+                'status_label'      => $transaction->getStatusLabel(),
+                'amount'            => (float) $transaction->amount,
+                'amount_formatted'  => $formattedAmt,
+                'is_partial'        => $transaction->isPartial(),
+                'invoice_remaining' => $invoiceRemaining,
+                'invoice_paid'      => $invoicePaid,
             ]);
         }
 
-        return redirect()->back()->with($success ? 'success' : 'error', $success ? "Invoice #{$transaction->invoice_id} verified!" : 'Failed to approve.');
+        return redirect()->back()->with($success ? 'success' : 'error', $message);
     }
 
     /**
@@ -490,7 +545,21 @@ class MultiBankAdminController extends Controller
         $declinedCount = MultiBankTransaction::where('status', MultiBankTransaction::STATUS_DECLINED)->count();
         $totalCount = MultiBankTransaction::count();
 
-        $items = $transactions->map(function ($t) {
+        $invoiceMap = [];
+        try {
+            $invoiceClass = '\App\Models\Invoice';
+            $invoiceIds = $transactions->pluck('invoice_id')->filter()->unique()->values()->all();
+            if (class_exists($invoiceClass) && !empty($invoiceIds)) {
+                foreach ($invoiceClass::whereIn('id', $invoiceIds)->get() as $inv) {
+                    $invoiceMap[(int) $inv->id] = PaymentApprovalService::calculateInvoiceBreakdown($inv) + [
+                        'status' => $inv->status ?? 'pending',
+                    ];
+                }
+            }
+        } catch (\Throwable $e) {}
+
+        $items = $transactions->map(function ($t) use ($invoiceMap) {
+            $inv = $invoiceMap[(int) $t->invoice_id] ?? null;
             return [
                 'id'                => $t->id,
                 'invoice_id'        => $t->invoice_id,
@@ -498,6 +567,11 @@ class MultiBankAdminController extends Controller
                 'bank_account_name' => $t->bank_account_name ?: 'Standard',
                 'amount'            => (float) $t->amount,
                 'amount_formatted'  => number_format((float) $t->amount, 2),
+                'submitted_amount'  => $t->submitted_amount !== null ? (float) $t->submitted_amount : (float) $t->amount,
+                'invoice_total'     => $inv ? $inv['invoice_total'] : ($t->invoice_total !== null ? (float) $t->invoice_total : null),
+                'invoice_remaining' => $inv ? $inv['remaining_due'] : null,
+                'invoice_status'    => $inv ? $inv['status'] : null,
+                'is_partial'        => $t->isPartial(),
                 'currency'          => $t->currency,
                 'transaction_id'    => $t->transaction_id,
                 'sender_name'       => $t->sender_name ?: 'Customer',
@@ -512,6 +586,7 @@ class MultiBankAdminController extends Controller
                 'is_verified'       => $t->isVerified(),
                 'is_pending'        => $t->isPendingVerification(),
                 'is_declined'       => $t->isDeclined(),
+                'is_flagged'        => $t->isFlagged(),
                 'admin_notes'       => $t->admin_notes ?: '',
                 'decline_reason'    => $t->decline_reason ?: '',
                 'reviewed_by'       => $t->reviewed_by,
@@ -552,13 +627,16 @@ class MultiBankAdminController extends Controller
             if (class_exists($invoiceClass)) {
                 $inv = $invoiceClass::find($t->invoice_id);
                 if ($inv) {
+                    $invBreakdown = PaymentApprovalService::calculateInvoiceBreakdown($inv);
                     $invoiceInfo = [
-                        'id'         => $inv->id,
-                        'status'     => $inv->status,
-                        'total'      => (float) ($inv->total ?? 0),
-                        'currency'   => $inv->currency_code ?? ($inv->currency ?? 'PKR'),
-                        'user_name'  => $inv->user ? ($inv->user->name ?? 'Customer') : 'Customer',
-                        'user_email' => $inv->user ? ($inv->user->email ?? '') : '',
+                        'id'           => $inv->id,
+                        'status'       => $inv->status,
+                        'total'        => $invBreakdown['invoice_total'],
+                        'remaining'    => $invBreakdown['remaining_due'],
+                        'already_paid' => $invBreakdown['already_paid'],
+                        'currency'     => $inv->currency_code ?? ($inv->currency ?? 'PKR'),
+                        'user_name'    => $inv->user ? ($inv->user->name ?? 'Customer') : 'Customer',
+                        'user_email'   => $inv->user ? ($inv->user->email ?? '') : '',
                     ];
                 }
             }
@@ -573,6 +651,10 @@ class MultiBankAdminController extends Controller
                 'bank_account_name' => $t->bank_account_name ?: 'Standard',
                 'amount'            => (float) $t->amount,
                 'amount_formatted'  => number_format((float) $t->amount, 2),
+                'submitted_amount'  => $t->submitted_amount !== null ? (float) $t->submitted_amount : (float) $t->amount,
+                'invoice_total'     => $invoiceInfo ? $invoiceInfo['total'] : ($t->invoice_total !== null ? (float) $t->invoice_total : null),
+                'invoice_remaining' => $invoiceInfo ? $invoiceInfo['remaining'] : null,
+                'is_partial'        => $t->isPartial(),
                 'currency'          => $t->currency,
                 'transaction_id'    => $t->transaction_id,
                 'sender_name'       => $t->sender_name ?: 'Customer',
@@ -587,6 +669,7 @@ class MultiBankAdminController extends Controller
                 'is_verified'       => $t->isVerified(),
                 'is_pending'        => $t->isPendingVerification(),
                 'is_declined'       => $t->isDeclined(),
+                'is_flagged'        => $t->isFlagged(),
                 'admin_notes'       => $t->admin_notes ?: '',
                 'decline_reason'    => $t->decline_reason ?: '',
                 'reviewed_by'       => $t->reviewed_by,

@@ -373,6 +373,9 @@ class GithubUpdateService
     protected static function clearApplicationCache(): void
     {
         try {
+            if (function_exists('opcache_reset')) {
+                @opcache_reset();
+            }
             if (class_exists(Artisan::class)) {
                 Artisan::call('view:clear');
                 Artisan::call('optimize:clear');

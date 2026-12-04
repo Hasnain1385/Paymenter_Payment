@@ -204,8 +204,16 @@
 
                                     <!-- Amount -->
                                     <td class="px-4 py-3.5 font-bold text-white whitespace-nowrap">
-                                        <span class="text-slate-400 text-[11px] mr-0.5">{{ $t->currency }}</span>
-                                        {{ number_format((float) $t->amount, 2) }}
+                                        <div>
+                                            <span class="text-slate-400 text-[11px] mr-0.5">{{ $t->currency }}</span>
+                                            {{ number_format((float) $t->amount, 2) }}
+                                            @if($t->isPartial())
+                                                <span class="ml-1 px-1.5 py-0.5 text-[9px] font-bold rounded bg-indigo-950 text-indigo-300 border border-indigo-800">Partial</span>
+                                            @endif
+                                        </div>
+                                        @if($t->invoice_total !== null && (float) $t->invoice_total > (float) $t->amount + 0.01)
+                                            <div class="text-[10px] text-slate-400 font-normal">of {{ $t->currency }} {{ number_format((float) $t->invoice_total, 2) }}</div>
+                                        @endif
                                     </td>
 
                                     <!-- Receipt Proof Image Modal Trigger -->
@@ -231,7 +239,7 @@
                                     <td class="px-4 py-3.5 whitespace-nowrap">
                                         <span id="badge-{{ $t->id }}">
                                             @if($t->isVerified())
-                                                <span class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-emerald-950 text-emerald-400 border border-emerald-800">Verified</span>
+                                                <span class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-emerald-950 text-emerald-400 border border-emerald-800">{{ $t->getStatusLabel() }}</span>
                                             @elseif($t->isPendingVerification())
                                                 <span class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-amber-950 text-amber-400 border border-amber-800">Pending Verification</span>
                                             @elseif($t->isDeclined())
@@ -252,10 +260,10 @@
                                             </button>
 
                                             @if($t->isPendingVerification())
-                                                <!-- 1-Click Approve Button -->
-                                                <button type="button" onclick="approvePayment({{ $t->id }}, {{ $t->invoice_id }})"
+                                                <!-- 1-Click Approve Button (Opens Partial/Full Amount Confirmation) -->
+                                                <button type="button" onclick='openApproveTrxModal(@json($t))'
                                                         class="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow transition active:scale-95"
-                                                        title="Verify & Mark Invoice as Paid">
+                                                        title="Verify Full or Partial Payment">
                                                     <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
                                                     <span>Approve</span>
                                                 </button>
@@ -431,6 +439,25 @@
                 </div>
             </div>
 
+            <!-- Inline Verified Amount Input (Prefilled Full Amount by Default, Optional to Change) -->
+            <div id="trx_log_modal_verify_box" class="bg-slate-950/60 p-3 rounded-xl border border-slate-800/80 text-xs space-y-2">
+                <div class="flex items-center justify-between gap-2 flex-wrap">
+                    <label for="trx_log_modal_amount_input" class="text-[10px] uppercase font-bold text-slate-400 tracking-wider">
+                        Amount Paid to Verify <span class="normal-case font-normal text-slate-500">(Optional to change)</span>
+                    </label>
+                    <div class="flex items-center gap-1.5">
+                        <button type="button" onclick="setTrxLogModalQuick('full')" class="px-2 py-0.5 text-[10px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-300 rounded border border-slate-700">Full Amount</button>
+                        <button type="button" onclick="setTrxLogModalQuick('half')" class="px-2 py-0.5 text-[10px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-300 rounded border border-slate-700">50%</button>
+                        <button type="button" id="trx_log_modal_btn_sub" onclick="setTrxLogModalQuick('submitted')" class="hidden px-2 py-0.5 text-[10px] font-semibold bg-indigo-950 hover:bg-indigo-900 text-indigo-300 rounded border border-indigo-800">Submitted</button>
+                    </div>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <input type="number" step="0.01" min="0.01" id="trx_log_modal_amount_input" oninput="updateTrxLogModalHint()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-sm font-mono font-bold text-emerald-400 focus:outline-none focus:border-emerald-500">
+                    <input type="text" id="trx_log_modal_note_input" placeholder="Optional verification note..." class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white focus:outline-none focus:border-emerald-500">
+                </div>
+                <p id="trx_log_modal_amount_hint" class="text-[11px] text-slate-400"></p>
+            </div>
+
             <!-- Admin Audit Trail -->
             <div id="trx_log_modal_audit_box" class="bg-slate-950/40 p-3 rounded-xl border border-slate-800/60 text-xs space-y-1 text-slate-400">
                 <span class="text-[10px] uppercase font-bold text-slate-500 block tracking-wider mb-1">Verification Audit Trail</span>
@@ -459,6 +486,53 @@
                     <button type="button" id="trx_log_modal_approve_btn" onclick="approveFromTrxModal()" class="px-4 py-2 text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg shadow-md transition">✅ Verify & Mark Invoice Paid</button>
                     <button type="button" id="trx_log_modal_decline_btn" onclick="declineFromTrxModal()" class="px-3 py-2 text-xs font-bold bg-red-950/80 hover:bg-red-900 border border-red-700/60 text-red-300 rounded-lg transition">❌ Decline</button>
                 </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- APPROVE / PARTIAL PAYMENT MODAL -->
+    <div id="approveTrxModal" class="hidden fixed inset-0 z-50 overflow-y-auto bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4" onclick="closeApproveTrxModal()">
+        <div class="bg-slate-900 border border-slate-800 rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl" onclick="event.stopPropagation()">
+            <div class="flex items-center justify-between pb-3 border-b border-slate-800">
+                <div>
+                    <h3 class="text-sm font-bold text-white">Verify & Approve Payment</h3>
+                    <p id="approve_trx_subtitle" class="text-[11px] text-slate-400">Invoice #-- &middot; TRX --</p>
+                </div>
+                <button type="button" onclick="closeApproveTrxModal()" class="text-slate-400 hover:text-white text-xl leading-none">&times;</button>
+            </div>
+
+            <div class="bg-slate-950/60 border border-slate-800 rounded-xl p-3 text-xs space-y-1">
+                <div class="flex justify-between">
+                    <span class="text-slate-400">Submitted Amount:</span>
+                    <span id="approve_trx_submitted" class="font-bold text-white font-mono">--</span>
+                </div>
+                <div id="approve_trx_remaining_row" class="hidden flex justify-between">
+                    <span class="text-slate-400">Invoice Remaining:</span>
+                    <span id="approve_trx_remaining" class="font-bold text-indigo-400 font-mono">--</span>
+                </div>
+            </div>
+
+            <div class="space-y-2">
+                <div class="flex items-center justify-between">
+                    <label for="approve_trx_amount_input" class="text-xs font-semibold text-slate-300">Amount Paid <span class="text-[11px] font-normal text-slate-400">(Optional to change)</span></label>
+                    <div class="flex items-center gap-1.5">
+                        <button type="button" onclick="setApproveTrxQuick('submitted')" class="px-2 py-0.5 text-[10px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-300 rounded border border-slate-700">Full</button>
+                        <button type="button" onclick="setApproveTrxQuick('half')" class="px-2 py-0.5 text-[10px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-300 rounded border border-slate-700">50%</button>
+                        <button type="button" id="approve_trx_btn_rem" onclick="setApproveTrxQuick('remaining')" class="hidden px-2 py-0.5 text-[10px] font-semibold bg-indigo-950 hover:bg-indigo-900 text-indigo-300 rounded border border-indigo-800">Match Due</button>
+                    </div>
+                </div>
+                <input type="number" step="0.01" min="0.01" id="approve_trx_amount_input" oninput="updateApproveTrxHint()" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-sm font-mono font-bold text-emerald-400 focus:outline-none focus:border-emerald-500">
+                <p id="approve_trx_hint" class="text-[11px] text-slate-400"></p>
+            </div>
+
+            <div class="space-y-1">
+                <label for="approve_trx_note_input" class="text-xs font-semibold text-slate-300">Admin Note (Optional)</label>
+                <input type="text" id="approve_trx_note_input" placeholder="e.g. Verified partial transfer or adjusted for downgrade" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-emerald-500">
+            </div>
+
+            <div class="flex items-center justify-end gap-2 pt-2 border-t border-slate-800">
+                <button type="button" onclick="closeApproveTrxModal()" class="px-4 py-2 text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg">Cancel</button>
+                <button type="button" id="approve_trx_confirm_btn" onclick="submitApproveTrxModal()" class="px-4 py-2 text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg shadow">Confirm Verification</button>
             </div>
         </div>
     </div>
@@ -588,19 +662,40 @@
                 declineRow.classList.add('hidden');
             }
 
-            // Action Buttons
+            // Action Buttons & Inline Verify Box
+            const verifyBox = document.getElementById('trx_log_modal_verify_box');
             const approveBtn = document.getElementById('trx_log_modal_approve_btn');
             const declineBtn = document.getElementById('trx_log_modal_decline_btn');
 
             if (isVerif) {
+                verifyBox.classList.add('hidden');
                 approveBtn.classList.add('hidden');
                 declineBtn.classList.remove('hidden');
-            } else if (isDecl) {
-                approveBtn.classList.remove('hidden');
-                declineBtn.classList.add('hidden');
             } else {
+                verifyBox.classList.remove('hidden');
+                const fullDue = Number(t.invoice_remaining ?? t.invoice_total ?? t.amount ?? 0);
+                const prefillVal = Number(t.amount || fullDue || 0);
+                const amtInput = document.getElementById('trx_log_modal_amount_input');
+                amtInput.value = prefillVal > 0 ? prefillVal.toFixed(2) : '';
+                amtInput.placeholder = fullDue > 0 ? fullDue.toFixed(2) : '0.00';
+                document.getElementById('trx_log_modal_note_input').value = '';
+                const subBtn = document.getElementById('trx_log_modal_btn_sub');
+                const subAmt = Number(t.submitted_amount ?? t.amount ?? 0);
+                if (subBtn) {
+                    if (subAmt > 0 && Math.abs(subAmt - fullDue) > 0.01) {
+                        subBtn.classList.remove('hidden');
+                    } else {
+                        subBtn.classList.add('hidden');
+                    }
+                }
+                updateTrxLogModalHint();
+
                 approveBtn.classList.remove('hidden');
-                declineBtn.classList.remove('hidden');
+                if (isDecl) {
+                    declineBtn.classList.add('hidden');
+                } else {
+                    declineBtn.classList.remove('hidden');
+                }
             }
 
             document.getElementById('trxLogDetailsModal').classList.remove('hidden');
@@ -647,11 +742,172 @@
             });
         }
 
+        let approveTargetTrx = null;
+
+        function openApproveTrxModal(t) {
+            if (!t) return;
+            approveTargetTrx = t;
+            const cur = t.currency || 'PKR';
+            const submitted = Number(t.submitted_amount ?? t.amount ?? 0);
+            const remaining = t.invoice_remaining !== null && t.invoice_remaining !== undefined ? Number(t.invoice_remaining) : null;
+
+            document.getElementById('approve_trx_subtitle').textContent = `Invoice #${t.invoice_id} · TRX: ${t.transaction_id || 'N/A'}`;
+            document.getElementById('approve_trx_submitted').textContent = `${cur} ${submitted.toFixed(2)}`;
+
+            const remRow = document.getElementById('approve_trx_remaining_row');
+            const remBtn = document.getElementById('approve_trx_btn_rem');
+            if (remaining !== null) {
+                document.getElementById('approve_trx_remaining').textContent = `${cur} ${remaining.toFixed(2)}`;
+                remRow.classList.remove('hidden');
+                remBtn.classList.remove('hidden');
+            } else {
+                remRow.classList.add('hidden');
+                remBtn.classList.add('hidden');
+            }
+
+            const defaultVal = Number(t.amount || submitted || 0);
+            document.getElementById('approve_trx_amount_input').value = defaultVal.toFixed(2);
+            document.getElementById('approve_trx_note_input').value = '';
+            updateApproveTrxHint();
+            document.getElementById('approveTrxModal').classList.remove('hidden');
+        }
+
+        function openApproveTrxById(id) {
+            const t = trxDataMap.get(Number(id));
+            if (t) openApproveTrxModal(t);
+        }
+
+        function closeApproveTrxModal() {
+            document.getElementById('approveTrxModal').classList.add('hidden');
+            approveTargetTrx = null;
+        }
+
+        function setApproveTrxQuick(mode) {
+            if (!approveTargetTrx) return;
+            const input = document.getElementById('approve_trx_amount_input');
+            const submitted = Number(approveTargetTrx.submitted_amount ?? approveTargetTrx.amount ?? 0);
+            const remaining = approveTargetTrx.invoice_remaining !== null && approveTargetTrx.invoice_remaining !== undefined
+                ? Number(approveTargetTrx.invoice_remaining)
+                : submitted;
+            if (mode === 'half') {
+                input.value = (submitted / 2).toFixed(2);
+            } else if (mode === 'remaining') {
+                input.value = remaining.toFixed(2);
+            } else {
+                input.value = submitted.toFixed(2);
+            }
+            updateApproveTrxHint();
+        }
+
+        function updateApproveTrxHint() {
+            if (!approveTargetTrx) return;
+            const cur = approveTargetTrx.currency || 'PKR';
+            const val = parseFloat(document.getElementById('approve_trx_amount_input').value || '0');
+            const remaining = approveTargetTrx.invoice_remaining !== null && approveTargetTrx.invoice_remaining !== undefined
+                ? Number(approveTargetTrx.invoice_remaining)
+                : (approveTargetTrx.invoice_total !== null && approveTargetTrx.invoice_total !== undefined ? Number(approveTargetTrx.invoice_total) : null);
+            const hint = document.getElementById('approve_trx_hint');
+
+            if (isNaN(val) || val <= 0) {
+                hint.textContent = 'Enter a valid amount greater than zero.';
+                hint.className = 'text-[11px] text-rose-400';
+                return;
+            }
+            if (remaining === null) {
+                hint.textContent = `Will verify ${cur} ${val.toFixed(2)} on Invoice #${approveTargetTrx.invoice_id}.`;
+                hint.className = 'text-[11px] text-slate-400';
+            } else if (remaining <= 0.001) {
+                hint.textContent = `Invoice #${approveTargetTrx.invoice_id} already has 0.00 remaining (downgrade/settled). ${cur} ${val.toFixed(2)} will be logged as excess.`;
+                hint.className = 'text-[11px] text-amber-400';
+            } else if (val < remaining - 0.01) {
+                hint.textContent = `Partial payment: ${cur} ${(remaining - val).toFixed(2)} will remain unpaid on Invoice #${approveTargetTrx.invoice_id}.`;
+                hint.className = 'text-[11px] text-amber-400';
+            } else if (val > remaining + 0.01) {
+                hint.textContent = `Applies ${cur} ${remaining.toFixed(2)} to settle invoice; ${cur} ${(val - remaining).toFixed(2)} excess logged (downgrade/overpayment).`;
+                hint.className = 'text-[11px] text-indigo-400';
+            } else {
+                hint.textContent = `Settles Invoice #${approveTargetTrx.invoice_id} in full and marks it PAID.`;
+                hint.className = 'text-[11px] text-emerald-400';
+            }
+        }
+
+        async function submitApproveTrxModal() {
+            if (!approveTargetTrx) return;
+            const raw = document.getElementById('approve_trx_amount_input').value.trim();
+            const fallbackAmt = Number(approveTargetTrx.amount || approveTargetTrx.invoice_remaining || approveTargetTrx.invoice_total || 0);
+            const amount = raw === '' ? fallbackAmt : parseFloat(raw);
+            if (isNaN(amount) || amount <= 0) {
+                showAlert('Please enter a valid approved amount greater than zero.', false);
+                return;
+            }
+            const note = document.getElementById('approve_trx_note_input').value.trim();
+            const target = approveTargetTrx;
+            closeApproveTrxModal();
+            await approvePayment(target.id, target.invoice_id, amount, note);
+        }
+
+        function setTrxLogModalQuick(mode) {
+            if (!currentTrxLog) return;
+            const input = document.getElementById('trx_log_modal_amount_input');
+            const fullAmt = Number(currentTrxLog.invoice_remaining ?? currentTrxLog.invoice_total ?? currentTrxLog.amount ?? 0);
+            const subAmt = Number(currentTrxLog.submitted_amount ?? currentTrxLog.amount ?? fullAmt);
+            if (mode === 'half') {
+                input.value = ((fullAmt > 0 ? fullAmt : subAmt) / 2).toFixed(2);
+            } else if (mode === 'submitted') {
+                input.value = subAmt.toFixed(2);
+            } else {
+                input.value = (fullAmt > 0 ? fullAmt : subAmt).toFixed(2);
+            }
+            updateTrxLogModalHint();
+        }
+
+        function updateTrxLogModalHint() {
+            if (!currentTrxLog) return;
+            const cur = currentTrxLog.currency || 'PKR';
+            const raw = document.getElementById('trx_log_modal_amount_input').value.trim();
+            const fallbackAmt = Number(currentTrxLog.amount || currentTrxLog.invoice_remaining || currentTrxLog.invoice_total || 0);
+            const val = raw === '' ? fallbackAmt : parseFloat(raw);
+            const remaining = currentTrxLog.invoice_remaining !== null && currentTrxLog.invoice_remaining !== undefined
+                ? Number(currentTrxLog.invoice_remaining)
+                : (currentTrxLog.invoice_total !== null && currentTrxLog.invoice_total !== undefined ? Number(currentTrxLog.invoice_total) : null);
+            const hint = document.getElementById('trx_log_modal_amount_hint');
+
+            if (isNaN(val) || val <= 0) {
+                hint.textContent = 'Enter a valid amount greater than zero.';
+                hint.className = 'text-[11px] text-rose-400';
+                return;
+            }
+            if (remaining === null) {
+                hint.textContent = `Prefilled with ${cur} ${val.toFixed(2)}. Change only if a partial amount was paid.`;
+                hint.className = 'text-[11px] text-slate-400';
+            } else if (remaining <= 0.001) {
+                hint.textContent = `Invoice #${currentTrxLog.invoice_id} already has 0.00 remaining (downgrade/settled). ${cur} ${val.toFixed(2)} logged as excess.`;
+                hint.className = 'text-[11px] text-amber-400';
+            } else if (val < remaining - 0.01) {
+                hint.textContent = `Partial payment: ${cur} ${(remaining - val).toFixed(2)} will remain due after verification.`;
+                hint.className = 'text-[11px] text-amber-400';
+            } else if (val > remaining + 0.01) {
+                hint.textContent = `Applies ${cur} ${remaining.toFixed(2)} to settle invoice; ${cur} ${(val - remaining).toFixed(2)} excess logged.`;
+                hint.className = 'text-[11px] text-indigo-400';
+            } else {
+                hint.textContent = `Full amount (${cur} ${val.toFixed(2)}) prefilled — marks Invoice #${currentTrxLog.invoice_id} PAID.`;
+                hint.className = 'text-[11px] text-emerald-400';
+            }
+        }
+
         async function approveFromTrxModal() {
             if (!currentTrxLog) return;
-            await approvePayment(currentTrxLog.id, currentTrxLog.invoice_id);
-            currentTrxLog.status = 'verified';
-            openTrxLogDetailsModal(currentTrxLog);
+            const raw = document.getElementById('trx_log_modal_amount_input').value.trim();
+            const fallbackAmt = Number(currentTrxLog.amount || currentTrxLog.invoice_remaining || currentTrxLog.invoice_total || 0);
+            const amount = raw === '' ? fallbackAmt : parseFloat(raw);
+            if (isNaN(amount) || amount <= 0) {
+                showAlert('Please enter a valid approved amount greater than zero.', false);
+                return;
+            }
+            const note = document.getElementById('trx_log_modal_note_input').value.trim();
+            const t = currentTrxLog;
+            closeTrxLogDetailsModal();
+            await approvePayment(t.id, t.invoice_id, amount, note);
         }
 
         async function declineFromTrxModal() {
@@ -722,9 +978,10 @@
 
                 const isVerif = ['verified', 'approved', 'paid'].includes(t.status);
                 const isDecl = ['declined', 'rejected'].includes(t.status);
+                const statusLabel = escapeTrxHtml(t.status_label || (isVerif ? (t.is_partial ? 'Verified (Partial)' : 'Verified') : (isDecl ? 'Declined' : 'Pending Verification')));
 
                 const badgeHtml = isVerif
-                    ? '<span class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-emerald-950 text-emerald-400 border border-emerald-800">Verified</span>'
+                    ? `<span class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-emerald-950 text-emerald-400 border border-emerald-800">${statusLabel}</span>`
                     : (isDecl ? '<span class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-rose-950 text-rose-400 border border-rose-800">Declined</span>'
                     : '<span class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-amber-950 text-amber-400 border border-amber-800">Pending Verification</span>');
 
@@ -752,8 +1009,14 @@
                             ${t.sender_account ? `<div class="text-[11px] text-slate-400 font-mono">${escapeTrxHtml(t.sender_account)}</div>` : ''}
                         </td>
                         <td class="px-4 py-3.5 font-bold text-white whitespace-nowrap">
-                            <span class="text-slate-400 text-[11px] mr-0.5">${escapeTrxHtml(t.currency)}</span>
-                            ${escapeTrxHtml(t.amount_formatted || Number(t.amount).toFixed(2))}
+                            <div>
+                                <span class="text-slate-400 text-[11px] mr-0.5">${escapeTrxHtml(t.currency)}</span>
+                                ${escapeTrxHtml(t.amount_formatted || Number(t.amount).toFixed(2))}
+                                ${t.is_partial ? `<span class="ml-1 px-1.5 py-0.5 text-[9px] font-bold rounded bg-indigo-950 text-indigo-300 border border-indigo-800">Partial</span>` : ''}
+                            </div>
+                            ${t.invoice_total !== null && t.invoice_total !== undefined && Number(t.invoice_total) > Number(t.amount) + 0.01
+                                ? `<div class="text-[10px] text-slate-400 font-normal">of ${escapeTrxHtml(t.currency)} ${Number(t.invoice_total).toFixed(2)}</div>`
+                                : ''}
                         </td>
                         <td class="px-4 py-3.5 whitespace-nowrap">
                             ${hasSafeProof ? `
@@ -777,9 +1040,9 @@
                                     <span>Log Details</span>
                                 </button>
                                 ${!isVerif ? `
-                                    <button type="button" onclick="approvePayment(${trxIdNum}, ${invIdNum})"
+                                    <button type="button" onclick="openApproveTrxById(${trxIdNum})"
                                             class="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow transition active:scale-95"
-                                            title="Verify & Mark Invoice as Paid">
+                                            title="Verify Full or Partial Payment">
                                         <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
                                         <span>Approve</span>
                                     </button>
@@ -914,9 +1177,13 @@
             document.getElementById('receiptModal').classList.add('hidden');
         }
 
-        async function approvePayment(transactionId, invoiceId) {
-            if (!confirm(`Are you sure you want to approve Invoice #${invoiceId}? This will mark the invoice as PAID and activate the customer's service.`)) {
-                return;
+        async function approvePayment(transactionId, invoiceId, approvedAmount = null, adminNotes = '') {
+            const payload = {};
+            if (approvedAmount !== null && !isNaN(approvedAmount)) {
+                payload.approved_amount = Number(approvedAmount);
+            }
+            if (adminNotes) {
+                payload.admin_notes = adminNotes;
             }
 
             try {
@@ -924,31 +1191,36 @@
                     method: 'POST',
                     headers: {
                         'X-CSRF-TOKEN': csrfToken,
+                        'Content-Type': 'application/json',
                         'Accept': 'application/json',
-                    }
+                    },
+                    body: JSON.stringify(payload)
                 });
-                if (!res.ok) {
+                if (!res.ok && res.status === 404) {
                     res = await fetch(`${trxBase}/extensions/multibankqr/admin/transactions/${transactionId}/approve`, {
                         method: 'POST',
                         headers: {
                             'X-CSRF-TOKEN': csrfToken,
+                            'Content-Type': 'application/json',
                             'Accept': 'application/json',
-                        }
+                        },
+                        body: JSON.stringify(payload)
                     });
                 }
                 const data = await res.json();
 
                 if (data.success) {
-                    showAlert(`Invoice #${invoiceId} approved and marked PAID!`, true);
-                    // Update row UI to Verified
+                    showAlert(data.message || `Invoice #${invoiceId} approved!`, true);
                     const badge = document.getElementById(`badge-${transactionId}`);
                     const actions = document.getElementById(`actions-${transactionId}`);
+                    const statusLabel = escapeTrxHtml(data.status_label || (data.is_partial ? 'Verified (Partial)' : 'Verified'));
                     if (badge) {
-                        badge.innerHTML = `<span class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-emerald-950 text-emerald-400 border border-emerald-800">Verified</span>`;
+                        badge.innerHTML = `<span class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-emerald-950 text-emerald-400 border border-emerald-800">${statusLabel}</span>`;
                     }
                     if (actions) {
-                        actions.innerHTML = `<span class="text-xs text-emerald-400 font-semibold flex items-center justify-end gap-1"><svg class="w-3.5 h-3.5 text-emerald-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg><span>Approved</span></span>`;
+                        actions.innerHTML = `<span class="text-xs text-emerald-400 font-semibold flex items-center justify-end gap-1"><svg class="w-3.5 h-3.5 text-emerald-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg><span>${data.is_partial ? 'Partial Approved' : 'Approved'}</span></span>`;
                     }
+                    refreshTrxLogs(false);
                 } else {
                     showAlert(data.message || 'Failed to approve invoice.', false);
                 }

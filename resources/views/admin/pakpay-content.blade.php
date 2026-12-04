@@ -273,7 +273,17 @@
                             <tr id="trx-row-{{ $trx->id }}" class="hover:bg-slate-800/40 transition">
                                 <td class="p-3 font-semibold text-white">#{{ $trx->invoice_id }}</td>
                                 <td class="p-3 text-slate-300">{{ $trx->sender_name ?: 'Customer' }}</td>
-                                <td class="p-3 font-bold text-emerald-400">{{ $trx->currency }} {{ number_format($trx->amount, 2) }}</td>
+                                <td class="p-3 font-bold text-emerald-400">
+                                    <div>
+                                        {{ $trx->currency }} {{ number_format($trx->amount, 2) }}
+                                        @if($trx->isPartial())
+                                            <span class="ml-1 px-1.5 py-0.5 text-[9px] font-bold rounded bg-indigo-950 text-indigo-300 border border-indigo-800">Partial</span>
+                                        @endif
+                                    </div>
+                                    @if($trx->invoice_total !== null && (float) $trx->invoice_total > (float) $trx->amount + 0.01)
+                                        <div class="text-[10px] text-slate-400 font-normal">of {{ $trx->currency }} {{ number_format((float) $trx->invoice_total, 2) }}</div>
+                                    @endif
+                                </td>
                                 <td class="p-3 text-slate-300">{{ $trx->bank_account_name ?: 'Standard' }}</td>
                                 <td class="p-3 font-mono text-slate-200 select-all">{{ $trx->transaction_id }}</td>
                                 <td class="p-3">
@@ -290,7 +300,7 @@
                                 <td class="p-3">
                                     <span id="trx-status-{{ $trx->id }}" class="inline-block px-2 py-0.5 text-[10px] font-bold rounded-md
                                         {{ in_array($trx->status, ['verified', 'approved', 'paid']) ? 'bg-emerald-950 text-emerald-400 border border-emerald-800/60' : (in_array($trx->status, ['declined', 'rejected']) ? 'bg-red-950 text-red-400 border border-red-800/60' : 'bg-amber-950 text-amber-300 border border-amber-800/60') }}">
-                                        {{ ucfirst(str_replace('_', ' ', $trx->status)) }}
+                                        {{ $trx->getStatusLabel() }}
                                     </span>
                                 </td>
                                 <td class="p-3 text-slate-400 text-[11px] whitespace-nowrap">{{ $trx->created_at ? $trx->created_at->format('M d, H:i') : 'Recently' }}</td>
@@ -303,7 +313,7 @@
                                         </button>
 
                                         @if(!in_array($trx->status, ['verified', 'approved', 'paid']))
-                                            <button type="button" onclick="verifyTransaction({{ $trx->id }}, 'approve')" class="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold bg-emerald-600 hover:bg-emerald-500 text-white rounded transition shadow">
+                                            <button type="button" onclick='openHubApproveModal(@json($trx))' class="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold bg-emerald-600 hover:bg-emerald-500 text-white rounded transition shadow">
                                                 <span>✅ Approve</span>
                                             </button>
                                         @endif
@@ -656,6 +666,25 @@
                 </div>
             </div>
 
+            <!-- Inline Verified Amount Input (Prefilled Full Amount by Default, Optional to Change) -->
+            <div id="log_modal_verify_box" class="bg-slate-950/60 p-3 rounded-xl border border-slate-800/80 text-xs space-y-2">
+                <div class="flex items-center justify-between gap-2 flex-wrap">
+                    <label for="log_modal_amount_input" class="text-[10px] uppercase font-bold text-slate-400 tracking-wider">
+                        Amount Paid to Verify <span class="normal-case font-normal text-slate-500">(Optional to change)</span>
+                    </label>
+                    <div class="flex items-center gap-1.5">
+                        <button type="button" onclick="setLogModalQuick('full')" class="px-2 py-0.5 text-[10px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-300 rounded border border-slate-700">Full Amount</button>
+                        <button type="button" onclick="setLogModalQuick('half')" class="px-2 py-0.5 text-[10px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-300 rounded border border-slate-700">50%</button>
+                        <button type="button" id="log_modal_btn_sub" onclick="setLogModalQuick('submitted')" class="hidden px-2 py-0.5 text-[10px] font-semibold bg-indigo-950 hover:bg-indigo-900 text-indigo-300 rounded border border-indigo-800">Submitted</button>
+                    </div>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <input type="number" step="0.01" min="0.01" id="log_modal_amount_input" oninput="updateLogModalHint()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-sm font-mono font-bold text-emerald-400 focus:outline-none focus:border-emerald-500">
+                    <input type="text" id="log_modal_note_input" placeholder="Optional verification note..." class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white focus:outline-none focus:border-emerald-500">
+                </div>
+                <p id="log_modal_amount_hint" class="text-[11px] text-slate-400"></p>
+            </div>
+
             <!-- Admin Audit Trail -->
             <div id="log_modal_audit_box" class="bg-slate-950/40 p-3 rounded-xl border border-slate-800/60 text-xs space-y-1 text-slate-400">
                 <span class="text-[10px] uppercase font-bold text-slate-500 block tracking-wider mb-1">Verification Audit Trail</span>
@@ -684,6 +713,53 @@
                     <button type="button" id="log_modal_approve_btn" onclick="approveFromModal()" class="px-4 py-2 text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg shadow-md transition">✅ Verify & Mark Invoice Paid</button>
                     <button type="button" id="log_modal_decline_btn" onclick="declineFromModal()" class="px-3 py-2 text-xs font-bold bg-red-950/80 hover:bg-red-900 border border-red-700/60 text-red-300 rounded-lg transition">❌ Decline</button>
                 </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- APPROVE / PARTIAL PAYMENT MODAL -->
+    <div id="hubApproveModal" class="hidden fixed inset-0 z-50 overflow-y-auto bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4" onclick="closeHubApproveModal()">
+        <div class="bg-slate-900 border border-slate-800 rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl" onclick="event.stopPropagation()">
+            <div class="flex items-center justify-between pb-3 border-b border-slate-800">
+                <div>
+                    <h3 class="text-sm font-bold text-white">Verify & Approve Payment</h3>
+                    <p id="hub_approve_subtitle" class="text-[11px] text-slate-400">Invoice #-- &middot; TRX --</p>
+                </div>
+                <button type="button" onclick="closeHubApproveModal()" class="text-slate-400 hover:text-white text-xl leading-none">&times;</button>
+            </div>
+
+            <div class="bg-slate-950/60 border border-slate-800 rounded-xl p-3 text-xs space-y-1">
+                <div class="flex justify-between">
+                    <span class="text-slate-400">Submitted Amount:</span>
+                    <span id="hub_approve_submitted" class="font-bold text-white font-mono">--</span>
+                </div>
+                <div id="hub_approve_remaining_row" class="hidden flex justify-between">
+                    <span class="text-slate-400">Invoice Remaining:</span>
+                    <span id="hub_approve_remaining" class="font-bold text-indigo-400 font-mono">--</span>
+                </div>
+            </div>
+
+            <div class="space-y-2">
+                <div class="flex items-center justify-between">
+                    <label for="hub_approve_amount_input" class="text-xs font-semibold text-slate-300">Amount Paid <span class="text-[11px] font-normal text-slate-400">(Optional to change)</span></label>
+                    <div class="flex items-center gap-1.5">
+                        <button type="button" onclick="setHubApproveQuick('submitted')" class="px-2 py-0.5 text-[10px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-300 rounded border border-slate-700">Full</button>
+                        <button type="button" onclick="setHubApproveQuick('half')" class="px-2 py-0.5 text-[10px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-300 rounded border border-slate-700">50%</button>
+                        <button type="button" id="hub_approve_btn_rem" onclick="setHubApproveQuick('remaining')" class="hidden px-2 py-0.5 text-[10px] font-semibold bg-indigo-950 hover:bg-indigo-900 text-indigo-300 rounded border border-indigo-800">Match Due</button>
+                    </div>
+                </div>
+                <input type="number" step="0.01" min="0.01" id="hub_approve_amount_input" oninput="updateHubApproveHint()" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-sm font-mono font-bold text-emerald-400 focus:outline-none focus:border-emerald-500">
+                <p id="hub_approve_hint" class="text-[11px] text-slate-400"></p>
+            </div>
+
+            <div class="space-y-1">
+                <label for="hub_approve_note_input" class="text-xs font-semibold text-slate-300">Admin Note (Optional)</label>
+                <input type="text" id="hub_approve_note_input" placeholder="e.g. Verified partial transfer or adjusted for downgrade" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-emerald-500">
+            </div>
+
+            <div class="flex items-center justify-end gap-2 pt-2 border-t border-slate-800">
+                <button type="button" onclick="closeHubApproveModal()" class="px-4 py-2 text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg">Cancel</button>
+                <button type="button" onclick="submitHubApproveModal()" class="px-4 py-2 text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg shadow">Confirm Verification</button>
             </div>
         </div>
     </div>
@@ -940,19 +1016,40 @@
             declineRow.classList.add('hidden');
         }
 
-        // Action Buttons inside Modal
+        // Action Buttons & Inline Verify Box inside Modal
+        const verifyBox = document.getElementById('log_modal_verify_box');
         const approveBtn = document.getElementById('log_modal_approve_btn');
         const declineBtn = document.getElementById('log_modal_decline_btn');
 
         if (isVerif) {
+            verifyBox.classList.add('hidden');
             approveBtn.classList.add('hidden');
             declineBtn.classList.remove('hidden');
-        } else if (isDecl) {
-            approveBtn.classList.remove('hidden');
-            declineBtn.classList.add('hidden');
         } else {
+            verifyBox.classList.remove('hidden');
+            const fullDue = Number(trx.invoice_remaining ?? trx.invoice_total ?? trx.amount ?? 0);
+            const prefillVal = Number(trx.amount || fullDue || 0);
+            const amtInput = document.getElementById('log_modal_amount_input');
+            amtInput.value = prefillVal > 0 ? prefillVal.toFixed(2) : '';
+            amtInput.placeholder = fullDue > 0 ? fullDue.toFixed(2) : '0.00';
+            document.getElementById('log_modal_note_input').value = '';
+            const subBtn = document.getElementById('log_modal_btn_sub');
+            const subAmt = Number(trx.submitted_amount ?? trx.amount ?? 0);
+            if (subBtn) {
+                if (subAmt > 0 && Math.abs(subAmt - fullDue) > 0.01) {
+                    subBtn.classList.remove('hidden');
+                } else {
+                    subBtn.classList.add('hidden');
+                }
+            }
+            updateLogModalHint();
+
             approveBtn.classList.remove('hidden');
-            declineBtn.classList.remove('hidden');
+            if (isDecl) {
+                declineBtn.classList.add('hidden');
+            } else {
+                declineBtn.classList.remove('hidden');
+            }
         }
 
         document.getElementById('logDetailsModal').classList.remove('hidden');
@@ -996,11 +1093,172 @@
         }
     }
 
+    let hubApproveTarget = null;
+
+    function openHubApproveModal(trx) {
+        if (!trx) return;
+        hubApproveTarget = trx;
+        const cur = trx.currency || 'PKR';
+        const submitted = Number(trx.submitted_amount ?? trx.amount ?? 0);
+        const remaining = trx.invoice_remaining !== null && trx.invoice_remaining !== undefined ? Number(trx.invoice_remaining) : null;
+
+        document.getElementById('hub_approve_subtitle').textContent = `Invoice #${trx.invoice_id} · TRX: ${trx.transaction_id || 'N/A'}`;
+        document.getElementById('hub_approve_submitted').textContent = `${cur} ${submitted.toFixed(2)}`;
+
+        const remRow = document.getElementById('hub_approve_remaining_row');
+        const remBtn = document.getElementById('hub_approve_btn_rem');
+        if (remaining !== null) {
+            document.getElementById('hub_approve_remaining').textContent = `${cur} ${remaining.toFixed(2)}`;
+            remRow.classList.remove('hidden');
+            remBtn.classList.remove('hidden');
+        } else {
+            remRow.classList.add('hidden');
+            remBtn.classList.add('hidden');
+        }
+
+        const defaultVal = Number(trx.amount || submitted || 0);
+        document.getElementById('hub_approve_amount_input').value = defaultVal.toFixed(2);
+        document.getElementById('hub_approve_note_input').value = '';
+        updateHubApproveHint();
+        document.getElementById('hubApproveModal').classList.remove('hidden');
+    }
+
+    function openHubApproveById(id) {
+        const trx = pakpayTrxMap.get(Number(id));
+        if (trx) openHubApproveModal(trx);
+    }
+
+    function closeHubApproveModal() {
+        document.getElementById('hubApproveModal').classList.add('hidden');
+        hubApproveTarget = null;
+    }
+
+    function setHubApproveQuick(mode) {
+        if (!hubApproveTarget) return;
+        const input = document.getElementById('hub_approve_amount_input');
+        const submitted = Number(hubApproveTarget.submitted_amount ?? hubApproveTarget.amount ?? 0);
+        const remaining = hubApproveTarget.invoice_remaining !== null && hubApproveTarget.invoice_remaining !== undefined
+            ? Number(hubApproveTarget.invoice_remaining)
+            : submitted;
+        if (mode === 'half') {
+            input.value = (submitted / 2).toFixed(2);
+        } else if (mode === 'remaining') {
+            input.value = remaining.toFixed(2);
+        } else {
+            input.value = submitted.toFixed(2);
+        }
+        updateHubApproveHint();
+    }
+
+    function updateHubApproveHint() {
+        if (!hubApproveTarget) return;
+        const cur = hubApproveTarget.currency || 'PKR';
+        const val = parseFloat(document.getElementById('hub_approve_amount_input').value || '0');
+        const remaining = hubApproveTarget.invoice_remaining !== null && hubApproveTarget.invoice_remaining !== undefined
+            ? Number(hubApproveTarget.invoice_remaining)
+            : (hubApproveTarget.invoice_total !== null && hubApproveTarget.invoice_total !== undefined ? Number(hubApproveTarget.invoice_total) : null);
+        const hint = document.getElementById('hub_approve_hint');
+
+        if (isNaN(val) || val <= 0) {
+            hint.textContent = 'Enter a valid amount greater than zero.';
+            hint.className = 'text-[11px] text-rose-400';
+            return;
+        }
+        if (remaining === null) {
+            hint.textContent = `Will verify ${cur} ${val.toFixed(2)} on Invoice #${hubApproveTarget.invoice_id}.`;
+            hint.className = 'text-[11px] text-slate-400';
+        } else if (remaining <= 0.001) {
+            hint.textContent = `Invoice #${hubApproveTarget.invoice_id} already has 0.00 remaining (downgrade/settled). ${cur} ${val.toFixed(2)} will be logged as excess.`;
+            hint.className = 'text-[11px] text-amber-400';
+        } else if (val < remaining - 0.01) {
+            hint.textContent = `Partial payment: ${cur} ${(remaining - val).toFixed(2)} will remain unpaid on Invoice #${hubApproveTarget.invoice_id}.`;
+            hint.className = 'text-[11px] text-amber-400';
+        } else if (val > remaining + 0.01) {
+            hint.textContent = `Applies ${cur} ${remaining.toFixed(2)} to settle invoice; ${cur} ${(val - remaining).toFixed(2)} excess logged (downgrade/overpayment).`;
+            hint.className = 'text-[11px] text-indigo-400';
+        } else {
+            hint.textContent = `Settles Invoice #${hubApproveTarget.invoice_id} in full and marks it PAID.`;
+            hint.className = 'text-[11px] text-emerald-400';
+        }
+    }
+
+    async function submitHubApproveModal() {
+        if (!hubApproveTarget) return;
+        const raw = document.getElementById('hub_approve_amount_input').value.trim();
+        const fallbackAmt = Number(hubApproveTarget.amount || hubApproveTarget.invoice_remaining || hubApproveTarget.invoice_total || 0);
+        const amount = raw === '' ? fallbackAmt : parseFloat(raw);
+        if (isNaN(amount) || amount <= 0) {
+            showPakPayAlert('Please enter a valid approved amount greater than zero.', false);
+            return;
+        }
+        const note = document.getElementById('hub_approve_note_input').value.trim();
+        const target = hubApproveTarget;
+        closeHubApproveModal();
+        await verifyTransaction(target.id, 'approve', amount, note);
+    }
+
+    function setLogModalQuick(mode) {
+        if (!currentLogTrx) return;
+        const input = document.getElementById('log_modal_amount_input');
+        const fullAmt = Number(currentLogTrx.invoice_remaining ?? currentLogTrx.invoice_total ?? currentLogTrx.amount ?? 0);
+        const subAmt = Number(currentLogTrx.submitted_amount ?? currentLogTrx.amount ?? fullAmt);
+        if (mode === 'half') {
+            input.value = ((fullAmt > 0 ? fullAmt : subAmt) / 2).toFixed(2);
+        } else if (mode === 'submitted') {
+            input.value = subAmt.toFixed(2);
+        } else {
+            input.value = (fullAmt > 0 ? fullAmt : subAmt).toFixed(2);
+        }
+        updateLogModalHint();
+    }
+
+    function updateLogModalHint() {
+        if (!currentLogTrx) return;
+        const cur = currentLogTrx.currency || 'PKR';
+        const raw = document.getElementById('log_modal_amount_input').value.trim();
+        const fallbackAmt = Number(currentLogTrx.amount || currentLogTrx.invoice_remaining || currentLogTrx.invoice_total || 0);
+        const val = raw === '' ? fallbackAmt : parseFloat(raw);
+        const remaining = currentLogTrx.invoice_remaining !== null && currentLogTrx.invoice_remaining !== undefined
+            ? Number(currentLogTrx.invoice_remaining)
+            : (currentLogTrx.invoice_total !== null && currentLogTrx.invoice_total !== undefined ? Number(currentLogTrx.invoice_total) : null);
+        const hint = document.getElementById('log_modal_amount_hint');
+
+        if (isNaN(val) || val <= 0) {
+            hint.textContent = 'Enter a valid amount greater than zero.';
+            hint.className = 'text-[11px] text-rose-400';
+            return;
+        }
+        if (remaining === null) {
+            hint.textContent = `Prefilled with ${cur} ${val.toFixed(2)}. Change only if a partial amount was paid.`;
+            hint.className = 'text-[11px] text-slate-400';
+        } else if (remaining <= 0.001) {
+            hint.textContent = `Invoice #${currentLogTrx.invoice_id} already has 0.00 remaining (downgrade/settled). ${cur} ${val.toFixed(2)} logged as excess.`;
+            hint.className = 'text-[11px] text-amber-400';
+        } else if (val < remaining - 0.01) {
+            hint.textContent = `Partial payment: ${cur} ${(remaining - val).toFixed(2)} will remain due after verification.`;
+            hint.className = 'text-[11px] text-amber-400';
+        } else if (val > remaining + 0.01) {
+            hint.textContent = `Applies ${cur} ${remaining.toFixed(2)} to settle invoice; ${cur} ${(val - remaining).toFixed(2)} excess logged.`;
+            hint.className = 'text-[11px] text-indigo-400';
+        } else {
+            hint.textContent = `Full amount (${cur} ${val.toFixed(2)}) prefilled — marks Invoice #${currentLogTrx.invoice_id} PAID.`;
+            hint.className = 'text-[11px] text-emerald-400';
+        }
+    }
+
     async function approveFromModal() {
         if (!currentLogTrx) return;
-        await verifyTransaction(currentLogTrx.id, 'approve');
-        currentLogTrx.status = 'verified';
-        openLogDetailsModal(currentLogTrx);
+        const raw = document.getElementById('log_modal_amount_input').value.trim();
+        const fallbackAmt = Number(currentLogTrx.amount || currentLogTrx.invoice_remaining || currentLogTrx.invoice_total || 0);
+        const amount = raw === '' ? fallbackAmt : parseFloat(raw);
+        if (isNaN(amount) || amount <= 0) {
+            showPakPayAlert('Please enter a valid approved amount greater than zero.', false);
+            return;
+        }
+        const note = document.getElementById('log_modal_note_input').value.trim();
+        const trx = currentLogTrx;
+        closeLogDetailsModal();
+        await verifyTransaction(trx.id, 'approve', amount, note);
     }
 
     async function declineFromModal() {
@@ -1084,7 +1342,7 @@
                 ? 'bg-emerald-950 text-emerald-400 border border-emerald-800/60'
                 : (isDecl ? 'bg-red-950 text-red-400 border border-red-800/60' : 'bg-amber-950 text-amber-300 border border-amber-800/60');
 
-            const statusLabel = isVerif ? 'Verified (Paid)' : (isDecl ? 'Declined' : 'Pending Verification');
+            const statusLabel = escapeHtml(trx.status_label || (isVerif ? (trx.is_partial ? 'Verified (Partial)' : 'Verified (Paid)') : (isDecl ? 'Declined' : 'Pending Verification')));
             const proofPath = trx.proof_image_path || (trx.proof_image ? '/' + String(trx.proof_image).replace(/^\//, '') : null);
             const hasSafeProof = isSafeReceiptUrl(proofPath);
 
@@ -1092,7 +1350,15 @@
                 <tr id="trx-row-${trxIdNum}" class="hover:bg-slate-800/40 transition ${isNew ? 'bg-emerald-950/40 border border-emerald-500/50' : ''}">
                     <td class="p-3 font-semibold text-white">#${invIdNum}</td>
                     <td class="p-3 text-slate-300">${escapeHtml(trx.sender_name || 'Customer')}</td>
-                    <td class="p-3 font-bold text-emerald-400">${escapeHtml(trx.currency)} ${escapeHtml(trx.amount_formatted || Number(trx.amount).toFixed(2))}</td>
+                    <td class="p-3 font-bold text-emerald-400">
+                        <div>
+                            ${escapeHtml(trx.currency)} ${escapeHtml(trx.amount_formatted || Number(trx.amount).toFixed(2))}
+                            ${trx.is_partial ? `<span class="ml-1 px-1.5 py-0.5 text-[9px] font-bold rounded bg-indigo-950 text-indigo-300 border border-indigo-800">Partial</span>` : ''}
+                        </div>
+                        ${trx.invoice_total !== null && trx.invoice_total !== undefined && Number(trx.invoice_total) > Number(trx.amount) + 0.01
+                            ? `<div class="text-[10px] text-slate-400 font-normal">of ${escapeHtml(trx.currency)} ${Number(trx.invoice_total).toFixed(2)}</div>`
+                            : ''}
+                    </td>
                     <td class="p-3 text-slate-300">${escapeHtml(trx.bank_account_name || 'Standard')}</td>
                     <td class="p-3 font-mono text-slate-200 select-all">${escapeHtml(trx.transaction_id)}</td>
                     <td class="p-3">
@@ -1116,7 +1382,7 @@
                                 <span>Log Details</span>
                             </button>
                             ${!isVerif ? `
-                                <button type="button" onclick="verifyTransaction(${trxIdNum}, 'approve')" class="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold bg-emerald-600 hover:bg-emerald-500 text-white rounded transition shadow">
+                                <button type="button" onclick="openHubApproveById(${trxIdNum})" class="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold bg-emerald-600 hover:bg-emerald-500 text-white rounded transition shadow">
                                     <span>✅ Approve</span>
                                 </button>
                             ` : ''}
@@ -1223,24 +1489,25 @@
         document.getElementById('receiptPreviewModal').classList.remove('hidden');
     }
 
-    async function verifyTransaction(id, action) {
+    async function verifyTransaction(id, action, approvedAmount = null, adminNotes = '') {
         let url = `${pakPayBase}/admin/multibankqr/transactions/${id}/${action}`;
+        const headers = {
+            'X-CSRF-TOKEN': pakPayCsrf,
+            'Accept': 'application/json'
+        };
+        const fetchOpts = { method: 'POST', headers };
+        if (action === 'approve' && ((approvedAmount !== null && !isNaN(approvedAmount)) || adminNotes)) {
+            headers['Content-Type'] = 'application/json';
+            const bodyObj = {};
+            if (approvedAmount !== null && !isNaN(approvedAmount)) bodyObj.approved_amount = Number(approvedAmount);
+            if (adminNotes) bodyObj.admin_notes = adminNotes;
+            fetchOpts.body = JSON.stringify(bodyObj);
+        }
+
         try {
-            let res = await fetch(url, {
-                method: 'POST',
-                headers: {
-                    'X-CSRF-TOKEN': pakPayCsrf,
-                    'Accept': 'application/json'
-                }
-            });
-            if (!res.ok) {
-                res = await fetch(`${pakPayBase}/extensions/multibankqr/admin/transactions/${id}/${action}`, {
-                    method: 'POST',
-                    headers: {
-                        'X-CSRF-TOKEN': pakPayCsrf,
-                        'Accept': 'application/json'
-                    }
-                });
+            let res = await fetch(url, fetchOpts);
+            if (!res.ok && res.status === 404) {
+                res = await fetch(`${pakPayBase}/extensions/multibankqr/admin/transactions/${id}/${action}`, fetchOpts);
             }
             const data = await res.json();
             if (data.success) {
@@ -1249,12 +1516,13 @@
                 if (statusBadge) {
                     if (action === 'approve') {
                         statusBadge.className = 'inline-block px-2 py-0.5 text-[10px] font-bold rounded-md bg-emerald-950 text-emerald-400 border border-emerald-800/60';
-                        statusBadge.textContent = 'Verified (Paid)';
+                        statusBadge.textContent = data.status_label || (data.is_partial ? 'Verified (Partial)' : 'Verified (Paid)');
                     } else {
                         statusBadge.className = 'inline-block px-2 py-0.5 text-[10px] font-bold rounded-md bg-red-950 text-red-400 border border-red-800/60';
                         statusBadge.textContent = 'Declined';
                     }
                 }
+                refreshPakPayTransactions(false);
             } else {
                 showPakPayAlert(data.message || 'Operation failed', false);
             }

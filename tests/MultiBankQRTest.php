@@ -16,6 +16,7 @@ require_once __DIR__ . '/../vendor/autoload.php';
 use Paymenter\Extensions\Gateways\MultiBankQR\Services\QrCodeService;
 use Paymenter\Extensions\Gateways\MultiBankQR\Services\BankAccountService;
 use Paymenter\Extensions\Gateways\MultiBankQR\Services\GithubUpdateService;
+use Paymenter\Extensions\Gateways\MultiBankQR\Services\PaymentApprovalService;
 use Paymenter\Extensions\Gateways\MultiBankQR\Models\MultiBankTransaction;
 use Paymenter\Extensions\Gateways\MultiBankQR\Models\MultiBankAccount;
 
@@ -157,8 +158,8 @@ class MultiBankQRTest
         assert(!in_array('pakpay_hub_notice', $fieldNames), "getConfig removes raw HTML pakpay_hub_notice placeholder");
         assert(!in_array('acc1_name', $fieldNames), "getConfig removes old acc1 clutter field");
         assert(!in_array('acc4_currency', $fieldNames), "getConfig removes old acc4 clutter field");
-        assert(\Paymenter\Extensions\Gateways\MultiBankQR\MultiBankQR::VERSION === '1.4.0', "Version bumped to 1.4.0");
-        echo "✓ Gateway Setup Decluttered: 5 clean fields, zero raw HTML placeholders, v1.4.0\n";
+        assert(\Paymenter\Extensions\Gateways\MultiBankQR\MultiBankQR::VERSION === '1.5.0', "Version bumped to 1.5.0");
+        echo "✓ Gateway Setup Decluttered: 5 clean fields, zero raw HTML placeholders, v1.5.0\n";
 
         // 9. Raw QR Payload with tokens
         $rawPayload = "00020101021132480016A0000007270401145204541153035865404{amount}5802PK5914Merchant Title6006Lahore62170113INV-{invoice_id}6304";
@@ -229,6 +230,40 @@ class MultiBankQRTest
         assert(str_contains($payBlade, 'mb-copy-acc-'), "pay.blade.php has dedicated id for account copy pill");
         assert(str_contains($payBlade, 'mb-copy-ref-'), "pay.blade.php has dedicated id for reference copy pill");
         echo "✓ 1-Click Copy Buttons (Universal Clipboard API + execCommand Fallback, Zero DOM Truncation)\n";
+
+        // 14. Partial Payments & Server Downgrade Support
+        $unpaidInv = (object) ['id' => 101, 'total' => 5000, 'remaining' => 5000, 'status' => 'pending'];
+        $bdUnpaid = PaymentApprovalService::calculateInvoiceBreakdown($unpaidInv);
+        assert($bdUnpaid['invoice_total'] === 5000.0 && $bdUnpaid['remaining_due'] === 5000.0 && $bdUnpaid['already_paid'] === 0.0 && $bdUnpaid['is_paid'] === false, "Full unpaid breakdown matches");
+
+        $halfPaidInv = (object) ['id' => 102, 'total' => 5000, 'remaining' => 2500, 'status' => 'pending'];
+        $bdHalf = PaymentApprovalService::calculateInvoiceBreakdown($halfPaidInv);
+        assert($bdHalf['invoice_total'] === 5000.0 && $bdHalf['remaining_due'] === 2500.0 && $bdHalf['already_paid'] === 2500.0 && $bdHalf['is_paid'] === false, "Half-paid breakdown matches");
+
+        $downgradedSettledInv = (object) ['id' => 103, 'total' => 2500, 'remaining' => 0, 'status' => 'pending'];
+        $bdDown = PaymentApprovalService::calculateInvoiceBreakdown($downgradedSettledInv);
+        assert($bdDown['remaining_due'] === 0.0 && $bdDown['already_paid'] === 2500.0 && $bdDown['is_paid'] === true, "Downgraded invoice covered by prior payment marks settled");
+
+        $partialTx = new MultiBankTransaction();
+        $partialTx->status = MultiBankTransaction::STATUS_VERIFIED;
+        $partialTx->is_partial = true;
+        assert($partialTx->isPartial() === true, "isPartial returns true for partial verified tx");
+        assert($partialTx->getStatusLabel() === 'Verified (Partial)', "Status label shows Verified (Partial)");
+
+        $migrationFile = __DIR__ . '/../database/migrations/2026_12_04_000003_add_partial_payment_fields_to_multibank_transactions_table.php';
+        assert(file_exists($migrationFile), "Partial payment migration file exists");
+        $ctrlSrc = file_get_contents(__DIR__ . '/../Http/Controllers/MultiBankController.php');
+        assert(!str_contains($ctrlSrc, "updateOrCreate(\n                ['invoice_id' => \$invoice->id]"), "MultiBankController allows multiple transactions per invoice");
+        assert(str_contains($ctrlSrc, "MultiBankTransaction::create("), "MultiBankController creates distinct transaction rows");
+        assert(str_contains($payBlade, 'name="amount"') && str_contains($payBlade, 'mbSetAmount') && str_contains($payBlade, 'mbPartialHint'), "pay.blade.php supports partial payment amount entry & quick-fill");
+        assert(str_contains($payBlade, 'Optional to change') && str_contains($payBlade, 'id="mbAmountInput"') && !preg_match('/id="mbAmountInput"[^>]*\brequired\b/', $payBlade), "pay.blade.php prefills full amount and makes changing optional");
+        $pakpayContentUpdated = file_get_contents(__DIR__ . '/../resources/views/admin/pakpay-content.blade.php');
+        $trxContentUpdated = file_get_contents(__DIR__ . '/../resources/views/admin/transactions.blade.php');
+        assert(!str_contains($pakpayContentUpdated, 'JSON.stringify('), "pakpay-content.blade.php stays safe from JSON.stringify in onclick");
+        assert(!str_contains($trxContentUpdated, 'JSON.stringify('), "transactions.blade.php stays safe from JSON.stringify in onclick");
+        assert(str_contains($trxContentUpdated, 'approveTrxModal') && str_contains($pakpayContentUpdated, 'hubApproveModal'), "Admin views include partial approval amount modals");
+        assert(str_contains($trxContentUpdated, 'trx_log_modal_amount_input') && str_contains($pakpayContentUpdated, 'log_modal_amount_input'), "Admin Payment Verification Log modals include prefilled editable amount input");
+        echo "✓ Partial Payments & Server Downgrade Support (Multi-Tx, Breakdown, Quick-Fill & Admin Approval Modal)\n";
 
         echo "\n🎉 All Pakistani & Security tests passed successfully!\n";
     }

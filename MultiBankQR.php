@@ -10,6 +10,7 @@ use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Log;
 use Paymenter\Extensions\Gateways\MultiBankQR\Models\MultiBankTransaction;
 use Paymenter\Extensions\Gateways\MultiBankQR\Services\BankAccountService;
+use Paymenter\Extensions\Gateways\MultiBankQR\Services\PaymentApprovalService;
 
 // Standalone PSR-4 autoloader: ensures extension classes load reliably across any Paymenter core updates
 spl_autoload_register(function ($class) {
@@ -37,15 +38,15 @@ if (!class_exists('App\Attributes\ExtensionMeta')) {
 
 #[ExtensionMeta(
     name: 'PakPay - Bank Transfer & QR Gateway',
-    description: 'Accept Pakistani bank & mobile wallet payments (Raast, Meezan, Easypaisa, JazzCash, SadaPay, NayaPay) with scanned static QR codes, WhatsApp & Discord support buttons, and instant admin verification.',
-    version: '1.4.0',
+    description: 'Accept Pakistani bank & mobile wallet payments (Raast, Meezan, Easypaisa, JazzCash, SadaPay, NayaPay) with scanned static QR codes, partial payment & downgrade support, WhatsApp & Discord support buttons, and instant admin verification.',
+    version: '1.5.0',
     author: 'Hasnain1385',
     url: 'https://github.com/Hasnain1385/Paymenter_Payment',
     icon: 'https://raw.githubusercontent.com/Hasnain1385/Paymenter_Payment/main/logo.png'
 )]
 class MultiBankQR extends Gateway
 {
-    public const VERSION = '1.4.0';
+    public const VERSION = '1.5.0';
     public const CREDIT_NAME = 'Nain Digital Services';
     public const CREDIT_URL  = ''; // Set website URL (https://...) to activate admin watermark backlink
 
@@ -175,19 +176,39 @@ class MultiBankQR extends Gateway
         // Extract settings
         $config = is_array($this->config) ? $this->config : [];
 
-        // Fetch bank accounts matching currency (defaults to PKR if not set)
-        $currency = $invoice->currency_code ?? ($invoice->currency ?? 'PKR');
-        $accounts = BankAccountService::getAccountsForInvoice($config, $total, $currency, $invoice->id);
+        // Compute live invoice breakdown (handles partial payments & server downgrades)
+        $breakdown = PaymentApprovalService::calculateInvoiceBreakdown(
+            $invoice,
+            is_numeric($total) ? (float) $total : null
+        );
+        $invoiceTotal  = $breakdown['invoice_total'];
+        $remainingDue  = $breakdown['remaining_due'];
+        $alreadyPaid   = $breakdown['already_paid'];
+        $isInvoicePaid = $breakdown['is_paid'];
 
-        // Fetch existing submitted transaction if any
-        $transaction = null;
+        // Fetch bank accounts matching currency (defaults to PKR if not set), using live remaining due for dynamic QR
+        $currency = $invoice->currency_code ?? ($invoice->currency ?? 'PKR');
+        $accounts = BankAccountService::getAccountsForInvoice($config, $remainingDue, $currency, $invoice->id);
+
+        // Fetch all submitted transactions for this invoice (supports multiple partial payments)
+        $transactions = collect();
         try {
             if (Schema::hasTable('multibank_transactions')) {
-                $transaction = MultiBankTransaction::where('invoice_id', $invoice->id)->first();
+                $transactions = MultiBankTransaction::where('invoice_id', $invoice->id)
+                    ->orderBy('id', 'desc')
+                    ->get();
             }
         } catch (\Throwable $e) {
             // Ignore
         }
+
+        $pendingTransactions  = $transactions->filter(fn ($t) => $t->isPendingVerification())->values();
+        $verifiedTransactions = $transactions->filter(fn ($t) => $t->isVerified())->values();
+        $flaggedTransaction   = $transactions->first(fn ($t) => $t->isFlagged());
+        $declinedTransaction  = $transactions->first(fn ($t) => $t->isDeclined());
+        $transaction          = $pendingTransactions->first() ?? $transactions->first();
+        $pendingSum           = round((float) $pendingTransactions->sum('amount'), 2);
+        $verifiedSum          = round((float) $verifiedTransactions->sum('amount'), 2);
 
         // WhatsApp direct links: Both Pre-Payment (questions before paying) & Post-Payment (sending proof)
         $rawPhone = $this->config('whatsapp_number');
@@ -197,7 +218,10 @@ class MultiBankQR extends Gateway
 
         if (!empty($cleanPhone)) {
             $clientName = $invoice->user ? ($invoice->user->name ?? 'Customer') : 'Customer';
-            $formattedTotal = number_format((float) $total, 2);
+            $formattedTotal = number_format((float) $remainingDue, 2);
+            $postPayAmount = $transaction && (float) $transaction->amount > 0
+                ? number_format((float) $transaction->amount, 2)
+                : $formattedTotal;
 
             // 1. Pre-Payment WhatsApp URL: Questions before paying
             $preMsgTemplate = $this->config('whatsapp_prepay_message')
@@ -216,7 +240,7 @@ class MultiBankQR extends Gateway
                 ['{invoice_id}', '{amount}', '{currency}', '{trx_id}', '{sender_name}', '{client_name}'],
                 [
                     $invoice->id,
-                    $formattedTotal,
+                    $postPayAmount,
                     $currency,
                     $transaction ? $transaction->transaction_id : '[TRX]',
                     $transaction ? $transaction->sender_name : $clientName,
@@ -244,18 +268,29 @@ class MultiBankQR extends Gateway
         $viewName = $isStandalone ? 'multibankqr::standalone' : 'multibankqr::pay';
 
         return view($viewName, [
-            'invoice'            => $invoice,
-            'total'              => $total,
-            'currency'           => $currency,
-            'accounts'           => $accounts,
-            'transaction'        => $transaction,
-            'whatsappPrePayUrl'  => $whatsappPrePayUrl,
-            'whatsappPostPayUrl' => $whatsappPostPayUrl,
-            'whatsappPhone'      => $rawPhone,
-            'discordInvite'      => $discordInvite,
-            'gatewayTitle'       => $gatewayTitle,
-            'customNotice'       => $customNotice,
-            'requireProofImage'  => (bool) $requireProofImage,
+            'invoice'              => $invoice,
+            'total'                => $remainingDue,
+            'invoiceTotal'         => $invoiceTotal,
+            'remainingDue'         => $remainingDue,
+            'alreadyPaid'          => $alreadyPaid,
+            'isInvoicePaid'        => $isInvoicePaid,
+            'currency'             => $currency,
+            'accounts'             => $accounts,
+            'transaction'          => $transaction,
+            'transactions'         => $transactions,
+            'pendingTransactions'  => $pendingTransactions,
+            'verifiedTransactions' => $verifiedTransactions,
+            'flaggedTransaction'   => $flaggedTransaction,
+            'declinedTransaction'  => $declinedTransaction,
+            'pendingSum'           => $pendingSum,
+            'verifiedSum'          => $verifiedSum,
+            'whatsappPrePayUrl'    => $whatsappPrePayUrl,
+            'whatsappPostPayUrl'   => $whatsappPostPayUrl,
+            'whatsappPhone'        => $rawPhone,
+            'discordInvite'        => $discordInvite,
+            'gatewayTitle'         => $gatewayTitle,
+            'customNotice'         => $customNotice,
+            'requireProofImage'    => (bool) $requireProofImage,
         ]);
     }
 
@@ -269,14 +304,18 @@ class MultiBankQR extends Gateway
         }
 
         try {
-            if (!Schema::hasTable('multibank_accounts') || !Schema::hasTable('multibank_transactions')) {
+            $needsMigrations = !Schema::hasTable('multibank_accounts')
+                || !Schema::hasTable('multibank_transactions')
+                || !Schema::hasColumn('multibank_transactions', 'is_partial');
+
+            if ($needsMigrations) {
                 $migrationPath = realpath(__DIR__ . '/database/migrations');
                 if ($migrationPath) {
                     $files = glob($migrationPath . '/*.php');
                     sort($files);
                     foreach ($files as $file) {
                         try {
-                            $migration = require_once $file;
+                            $migration = require $file;
                             if (is_object($migration) && method_exists($migration, 'up')) {
                                 $migration->up();
                             }

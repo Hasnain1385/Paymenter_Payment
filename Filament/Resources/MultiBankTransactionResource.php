@@ -185,6 +185,7 @@ class MultiBankTransactionResource extends Resource
                 Tables\Columns\TextColumn::make('amount')
                     ->label('Amount')
                     ->money(fn ($record) => $record->currency)
+                    ->description(fn ($record) => $record->isPartial() ? 'Partial payment' : null)
                     ->sortable(),
                 Tables\Columns\TextColumn::make('bank_account_name')
                     ->label('Receiving Bank')
@@ -229,26 +230,43 @@ class MultiBankTransactionResource extends Resource
                     ->modalContent(fn (MultiBankTransaction $record) => view('multibankqr::filament.view-proof-modal', ['transaction' => $record]))
                     ->visible(fn (MultiBankTransaction $record) => !empty($record->proof_image)),
 
-                // 1-Click Approve / Verify Action
+                // 1-Click Approve / Verify Action (Supports Full & Partial Amounts)
                 Action::make('approve')
-                    ->label('Approve & Mark Paid')
+                    ->label('Approve Payment')
                     ->icon('heroicon-o-check-circle')
                     ->color('success')
-                    ->requiresConfirmation()
-                    ->modalHeading('Manually Verify Payment')
-                    ->modalDescription(fn (MultiBankTransaction $record) => "Are you sure you want to verify Invoice #{$record->invoice_id}? This marks the invoice as PAID, sets status to Verified, and provisions customer services.")
-                    ->action(function (MultiBankTransaction $record) {
-                        $success = PaymentApprovalService::approve($record, auth()->id());
+                    ->modalHeading('Verify & Approve Payment')
+                    ->modalDescription(fn (MultiBankTransaction $record) => "Confirm the amount received for Invoice #{$record->invoice_id}. If the customer paid partially or downgraded, adjust the approved amount below.")
+                    ->form([
+                        Forms\Components\TextInput::make('approved_amount')
+                            ->label('Amount Paid (Optional to change)')
+                            ->helperText('Prefilled with the full submitted amount. Change only if a partial or adjusted amount was paid.')
+                            ->numeric()
+                            ->minValue(0.01)
+                            ->default(fn (MultiBankTransaction $record) => $record->amount)
+                            ->required(false),
+                        Forms\Components\Textarea::make('admin_notes')
+                            ->label('Admin Note (Optional)')
+                            ->placeholder('e.g. Verified partial payment or adjusted after downgrade'),
+                    ])
+                    ->action(function (MultiBankTransaction $record, array $data) {
+                        $approvedAmt = isset($data['approved_amount']) ? (float) $data['approved_amount'] : null;
+                        $note = !empty($data['admin_notes']) ? (string) $data['admin_notes'] : null;
+                        $success = PaymentApprovalService::approve($record, auth()->id(), $approvedAmt, $note);
                         if ($success) {
+                            $record->refresh();
+                            $body = $record->isPartial()
+                                ? "Partial payment of {$record->currency} " . number_format((float) $record->amount, 2) . " verified for Invoice #{$record->invoice_id}."
+                                : "Invoice #{$record->invoice_id} has been manually approved and marked as PAID.";
                             Notification::make()
-                                ->title('Invoice Verified & Paid')
-                                ->body("Invoice #{$record->invoice_id} has been manually approved and marked as PAID.")
+                                ->title($record->isPartial() ? 'Partial Payment Verified' : 'Invoice Verified & Paid')
+                                ->body($body)
                                 ->success()
                                 ->send();
                         } else {
                             Notification::make()
                                 ->title('Approval Failed')
-                                ->body("Could not mark Invoice #{$record->invoice_id} as paid.")
+                                ->body("Could not verify Invoice #{$record->invoice_id}.")
                                 ->danger()
                                 ->send();
                         }

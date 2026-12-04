@@ -43,8 +43,8 @@ It enables merchants to accept payments with **scanned static QR codes**, provid
   * Triggered immediately when the customer enters their Transaction ID (TRX/UTR) and receipt screenshot (when required or provided).
   * Screen updates to an amber status card (`Verification in Progress`).
   * Background polling runs every 5 seconds.
-* **Stage 3 — Verified**:
-  * Once the administrator clicks **Approve** in the admin panel, the customer's page reloads automatically to show **Payment Verified** with a **View Invoice** button.
+* **Stage 3 — Verified (Full or Partial)**:
+  * Once the administrator clicks **Approve** in the admin panel (with the full amount prefilled by default, or an adjusted partial amount), the exact verified amount is applied to the invoice. Full payments mark the invoice **Paid**, while partial payments or server-downgrade adjustments keep the remaining balance open for subsequent submissions.
 
 ---
 
@@ -135,7 +135,8 @@ Navigate to: **`/admin/multibankqr/transactions`**
 * **Real-time Overview Metrics**: View Pending Approval count (with live animation), Total Verified Revenue, and Completed Orders.
 * **Filter & Search**: Quickly filter by `Pending Verification`, `Verified`, or `Declined` status, and search by Invoice #, TRX/UTR ID, Customer Name, or Bank Name.
 * **Inspect Proof Receipts**: 1-click preview lightbox for uploaded payment screenshots and receipts.
-* **1-Click Approve / Decline**: Instantly mark transactions as approved, which updates the invoice status to PAID and alerts the customer via live status polling, or decline invalid submissions with an optional reason.
+* **Partial Payments & Downgrade Support**: Customers can submit full or partial transfers (with the full remaining amount prefilled by default and optional to change), view per-invoice payment history, and pay remaining balances across multiple transfers; admins can verify full, partial, or downgrade-adjusted amounts directly in the verification log or approval modal.
+* **1-Click Approve / Decline**: Instantly mark transactions as approved (recording full or partial amounts against the invoice) and alert the customer via live status polling, or decline invalid submissions with an optional reason.
 
 ---
 

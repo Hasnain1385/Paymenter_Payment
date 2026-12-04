@@ -10,6 +10,7 @@ use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Paymenter\Extensions\Gateways\MultiBankQR\Models\MultiBankTransaction;
 use Paymenter\Extensions\Gateways\MultiBankQR\MultiBankQR;
+use Paymenter\Extensions\Gateways\MultiBankQR\Services\PaymentApprovalService;
 
 class MultiBankController extends Controller
 {
@@ -49,8 +50,9 @@ class MultiBankController extends Controller
         $this->authorizeInvoiceAccess($invoice);
 
         $gateway = new MultiBankQR();
+        $remaining = PaymentApprovalService::resolveInvoiceRemaining($invoice) ?? ($invoice->total ?? 0);
 
-        return $gateway->pay($invoice, $invoice->remaining ?? $invoice->total, isStandalone: true);
+        return $gateway->pay($invoice, $remaining, isStandalone: true);
     }
 
     /**
@@ -70,12 +72,16 @@ class MultiBankController extends Controller
 
         $this->authorizeInvoiceAccess($invoice);
 
-        if (in_array(strtolower((string) ($invoice->status ?? '')), ['paid', 'completed', 'active'], true)) {
+        $breakdown = PaymentApprovalService::calculateInvoiceBreakdown($invoice);
+        $remainingDue = $breakdown['remaining_due'];
+
+        if ($breakdown['is_paid'] || $remainingDue <= 0) {
             return $this->errorResponse($request, 'This invoice is already paid and cannot accept new payment proofs.');
         }
 
         // Validate submission inputs
         $request->validate([
+            'amount'            => ['nullable', 'numeric', 'min:0.01'],
             'transaction_id'    => ['required', 'string', 'max:100'],
             'sender_name'       => ['required', 'string', 'max:150'],
             'bank_account_name' => ['nullable', 'string', 'max:150'],
@@ -83,10 +89,28 @@ class MultiBankController extends Controller
             'proof_image'       => ['nullable', 'file', 'max:5120'], // Max 5MB
             'customer_notes'    => ['nullable', 'string', 'max:1000'],
         ], [
+            'amount.numeric'          => 'Please enter a valid payment amount.',
+            'amount.min'              => 'Payment amount must be greater than zero.',
             'transaction_id.required' => 'Please provide the Transaction ID (TRX / UTR / Reference Number) from your payment receipt.',
             'sender_name.required'    => 'Please enter the Account Name / Sender Title or mobile number used to pay.',
             'proof_image.max'         => 'The receipt file size must not exceed 5MB.',
         ]);
+
+        $currency = $invoice->currency_code ?? ($invoice->currency ?? 'PKR');
+        $submittedAmount = $request->filled('amount')
+            ? round((float) $request->input('amount'), 2)
+            : $remainingDue;
+
+        if ($submittedAmount <= 0) {
+            return $this->errorResponse($request, 'Payment amount must be greater than zero.');
+        }
+
+        if ($submittedAmount > ($remainingDue + 0.01)) {
+            return $this->errorResponse(
+                $request,
+                'Payment amount cannot exceed the remaining invoice balance of ' . $currency . ' ' . number_format($remainingDue, 2) . '.'
+            );
+        }
 
         // Strict Server-Side MIME Type and File Content Verification
         $storedPath = null;
@@ -166,47 +190,67 @@ class MultiBankController extends Controller
         $sanitizedSenderAcc = $request->sender_account ? strip_tags(trim($request->sender_account)) : null;
         $sanitizedNotes     = $request->customer_notes ? strip_tags(trim($request->customer_notes)) : null;
 
-        // Atomic Database Transaction: transitions to Pending Verification
+        // Atomic Database Transaction: record payment submission (supports multiple partial payments per invoice)
+        $isPartial = ($submittedAmount < ($remainingDue - 0.01)) || ($breakdown['already_paid'] > 0.01);
+        $duplicateTrx = false;
+
         $transaction = DB::transaction(function () use (
             $invoice,
+            $currency,
+            $submittedAmount,
+            $breakdown,
+            $isPartial,
             $sanitizedTrxId,
             $sanitizedSender,
             $sanitizedBankName,
             $sanitizedSenderAcc,
             $sanitizedNotes,
-            $storedPath
+            $storedPath,
+            &$duplicateTrx
         ) {
-            $existing = MultiBankTransaction::where('invoice_id', $invoice->id)->lockForUpdate()->first();
-            if ($existing && $existing->isVerified()) {
+            $duplicate = MultiBankTransaction::where('invoice_id', $invoice->id)
+                ->where('transaction_id', $sanitizedTrxId)
+                ->whereIn('status', [
+                    MultiBankTransaction::STATUS_PENDING_VERIFICATION,
+                    MultiBankTransaction::STATUS_VERIFIED,
+                    'pending',
+                    'under_review',
+                    'approved',
+                    'paid',
+                ])
+                ->lockForUpdate()
+                ->first();
+
+            if ($duplicate) {
+                $duplicateTrx = true;
                 return null;
             }
 
-            $updateData = [
+            return MultiBankTransaction::create([
+                'invoice_id'        => $invoice->id,
                 'user_id'           => auth()->id() ?? ($invoice->user_id ?? null),
                 'bank_account_name' => $sanitizedBankName,
-                'amount'            => $invoice->remaining ?? $invoice->total,
-                'currency'          => $invoice->currency_code ?? ($invoice->currency ?? 'PKR'),
+                'amount'            => $submittedAmount,
+                'submitted_amount'  => $submittedAmount,
+                'invoice_total'     => $breakdown['invoice_total'],
+                'currency'          => $currency,
+                'is_partial'        => $isPartial,
                 'transaction_id'    => $sanitizedTrxId,
                 'sender_name'       => $sanitizedSender,
                 'sender_account'    => $sanitizedSenderAcc,
+                'proof_image'       => $storedPath,
                 'customer_notes'    => $sanitizedNotes,
                 'status'            => MultiBankTransaction::STATUS_PENDING_VERIFICATION,
                 'admin_notes'       => null,
                 'decline_reason'    => null,
-            ];
-
-            if ($storedPath) {
-                $updateData['proof_image'] = $storedPath;
-            }
-
-            return MultiBankTransaction::updateOrCreate(
-                ['invoice_id' => $invoice->id],
-                $updateData
-            );
+            ]);
         });
 
         if (!$transaction) {
-            return $this->errorResponse($request, 'This invoice payment has already been verified.');
+            if ($duplicateTrx) {
+                return $this->errorResponse($request, 'This Transaction ID has already been submitted for this invoice.');
+            }
+            return $this->errorResponse($request, 'Unable to record payment proof for this invoice.');
         }
 
         // Register processing transaction in Paymenter
@@ -257,23 +301,36 @@ class MultiBankController extends Controller
             abort(403, 'Authentication required.');
         }
 
-        $transaction = MultiBankTransaction::where('invoice_id', $invoiceId)->first();
+        $transactions = MultiBankTransaction::where('invoice_id', $invoiceId)
+            ->orderBy('id', 'desc')
+            ->get();
 
-        $isPaid = $invoice && in_array(strtolower($invoice->status), ['paid', 'completed', 'active']);
-        $isVerified = ($transaction && $transaction->isVerified()) || $isPaid;
+        $latest = $transactions->first();
+        $pendingTx = $transactions->first(fn ($t) => $t->isPendingVerification());
+        $breakdown = PaymentApprovalService::calculateInvoiceBreakdown($invoice);
+
+        $isPaid = $invoice ? $breakdown['is_paid'] : ($latest && $latest->isVerified() && !$latest->isPartial());
 
         $redirectUrl = function_exists('route') && \Illuminate\Support\Facades\Route::has('invoices.show')
             ? route('invoices.show', $invoiceId)
             : "/invoices/{$invoiceId}";
 
+        $activeTx = $pendingTx ?? $latest;
+
         return response()->json([
-            'is_paid'            => $isVerified,
-            'has_transaction'    => $transaction !== null,
-            'status'             => $transaction ? $transaction->status : 'pending_payment',
-            'status_label'       => $transaction ? $transaction->getStatusLabel() : 'Pending Payment',
-            'status_badge_class' => $transaction ? $transaction->getStatusBadgeClass() : 'bg-slate-100 text-slate-800',
-            'admin_notes'        => $transaction ? $transaction->admin_notes : null,
-            'decline_reason'     => $transaction ? $transaction->decline_reason : null,
+            'is_paid'            => $isPaid,
+            'has_pending'        => $pendingTx !== null,
+            'has_transaction'    => $latest !== null,
+            'remaining'          => $invoice ? $breakdown['remaining_due'] : null,
+            'invoice_total'      => $invoice ? $breakdown['invoice_total'] : null,
+            'already_paid'       => $invoice ? $breakdown['already_paid'] : 0.0,
+            'verified_total'     => MultiBankTransaction::getVerifiedAmountForInvoice($invoiceId),
+            'pending_total'      => MultiBankTransaction::getPendingAmountForInvoice($invoiceId),
+            'status'             => $activeTx ? $activeTx->status : 'pending_payment',
+            'status_label'       => $activeTx ? $activeTx->getStatusLabel() : 'Pending Payment',
+            'status_badge_class' => $activeTx ? $activeTx->getStatusBadgeClass() : 'bg-slate-100 text-slate-800',
+            'admin_notes'        => $activeTx ? $activeTx->admin_notes : null,
+            'decline_reason'     => $activeTx ? $activeTx->decline_reason : null,
             'redirect_url'       => $redirectUrl,
         ]);
     }

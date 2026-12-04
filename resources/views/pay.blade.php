@@ -1,12 +1,36 @@
 @php
     $invoiceId = (int) ($invoice->id ?? 0);
-    $invoiceTotal = number_format((float) ($total ?? ($invoice->remaining ?? $invoice->total)), 2);
+    $rawRemaining = (float) ($remainingDue ?? $total ?? ($invoice->remaining ?? $invoice->total ?? 0));
+    $rawInvoiceTotal = (float) ($invoiceTotal ?? ($invoice->total ?? $rawRemaining));
+    $rawAlreadyPaid = (float) ($alreadyPaid ?? max(0.0, round($rawInvoiceTotal - $rawRemaining, 2)));
+    $invoiceTotal = number_format($rawRemaining, 2);
+    $fullInvoiceFormatted = number_format($rawInvoiceTotal, 2);
+    $alreadyPaidFormatted = number_format($rawAlreadyPaid, 2);
     $invoiceCurrency = htmlspecialchars($currency ?? ($invoice->currency_code ?? ($invoice->currency ?? 'PKR')), ENT_QUOTES, 'UTF-8');
-    $hasTransaction = !empty($transaction);
-    $isPendingVerif = $hasTransaction && $transaction->isPendingVerification();
-    $isVerified = $hasTransaction && $transaction->isVerified();
-    $isFlagged = $hasTransaction && $transaction->isFlagged();
-    $isDeclined = $hasTransaction && $transaction->isDeclined();
+
+    $txCollection = isset($transactions)
+        ? collect($transactions)
+        : (!empty($transaction) ? collect([$transaction]) : collect());
+    $pendingTxList = isset($pendingTransactions)
+        ? collect($pendingTransactions)
+        : $txCollection->filter(fn($t) => $t->isPendingVerification())->values();
+    $verifiedTxList = isset($verifiedTransactions)
+        ? collect($verifiedTransactions)
+        : $txCollection->filter(fn($t) => $t->isVerified())->values();
+
+    $pendingSumVal = (float) ($pendingSum ?? $pendingTxList->sum('amount'));
+    $isVerified = (bool) ($isInvoicePaid ?? (in_array(strtolower((string) ($invoice->status ?? '')), ['paid', 'completed', 'active'], true) || ($rawRemaining <= 0.0001 && $rawInvoiceTotal > 0)));
+    $hasTransaction = $txCollection->count() > 0;
+    $isPendingVerif = !$isVerified && $pendingTxList->count() > 0;
+    $latestFlagged = $flaggedTransaction ?? $txCollection->first(fn($t) => $t->isFlagged());
+    $latestDeclined = $declinedTransaction ?? $txCollection->first(fn($t) => $t->isDeclined());
+    $isFlagged = !$isVerified && !$isPendingVerif && !empty($latestFlagged);
+    $isDeclined = !$isVerified && !$isPendingVerif && !empty($latestDeclined);
+
+    $uncoveredDue = max(0.0, round($rawRemaining - $pendingSumVal, 2));
+    $defaultPayAmount = $uncoveredDue > 0.01 ? $uncoveredDue : $rawRemaining;
+    $halfPayAmount = round($defaultPayAmount / 2, 2);
+    $defaultBankName = (!empty($accounts) && isset($accounts[0]['name'])) ? $accounts[0]['name'] : 'Bank Transfer / Raast';
 @endphp
 
 <div class="mb-checkout-root">
@@ -260,11 +284,48 @@
                 item.classList.add('is-active');
                 var head = document.getElementById('mb-head-' + idx);
                 if (head) head.setAttribute('aria-expanded', 'true');
+                var bankInput = document.getElementById('mbSelectedBankName');
+                var bankTitle = item.getAttribute('data-bank-name');
+                if (bankInput && bankTitle) bankInput.value = bankTitle;
             }
         };
         function mbSelectBank(idx) {
             window.mbSelectBank(idx);
         }
+
+        window.mbSetAmount = function(val) {
+            var input = document.getElementById('mbAmountInput');
+            if (!input) return;
+            input.value = Number(val).toFixed(2);
+            window.mbUpdatePartialHint();
+        };
+
+        window.mbUpdatePartialHint = function() {
+            var input = document.getElementById('mbAmountInput');
+            var hint = document.getElementById('mbPartialHint');
+            if (!input || !hint) return;
+            var maxDue = parseFloat(input.getAttribute('data-remaining') || '0');
+            var cur = input.getAttribute('data-currency') || '';
+            var val = parseFloat(input.value || '0');
+            if (isNaN(val) || val <= 0) {
+                hint.textContent = 'Leave as full amount (' + cur + ' ' + maxDue.toFixed(2) + ') or enter a custom partial amount.';
+                hint.style.color = 'var(--mb-text-muted)';
+                return;
+            }
+            if (val > maxDue + 0.01) {
+                hint.textContent = 'Amount cannot exceed remaining due (' + cur + ' ' + maxDue.toFixed(2) + ').';
+                hint.style.color = '#ef4444';
+                return;
+            }
+            var remAfter = Math.max(0, maxDue - val);
+            if (remAfter >= 0.01) {
+                hint.textContent = 'Partial payment: ' + cur + ' ' + remAfter.toFixed(2) + ' will remain due after verification.';
+                hint.style.color = '#f59e0b';
+            } else {
+                hint.textContent = 'Full remaining balance selected.';
+                hint.style.color = '#10b981';
+            }
+        };
 
         window.mbCopy = function(idOrText, btn) {
             var el = (typeof idOrText === 'string') ? document.getElementById(idOrText) : idOrText;
@@ -367,6 +428,8 @@
                             <span style="font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 20px; background: rgba(16, 185, 129, 0.15); color: #10b981;">Paid</span>
                         @elseif($isPendingVerif)
                             <span style="font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 20px; background: rgba(245, 158, 11, 0.15); color: #f59e0b;">Under Verification</span>
+                        @elseif($rawAlreadyPaid > 0.01)
+                            <span style="font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 20px; background: rgba(99, 102, 241, 0.15); color: #6366f1;">Partially Paid</span>
                         @else
                             <span style="font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 20px; background: var(--mb-chip-bg); color: var(--mb-text-muted);">Pending Payment</span>
                         @endif
@@ -378,10 +441,17 @@
             </div>
 
             <div style="text-align: right;">
-                <div style="font-size: 11px; font-weight: 600; color: var(--mb-text-muted); text-transform: uppercase;">Amount Due</div>
+                <div style="font-size: 11px; font-weight: 600; color: var(--mb-text-muted); text-transform: uppercase;">
+                    {{ $rawAlreadyPaid > 0.01 ? 'Remaining Due' : 'Amount Due' }}
+                </div>
                 <div style="font-size: 26px; font-weight: 900; color: var(--mb-text); letter-spacing: -0.5px;">
                     <span style="font-size: 14px; font-weight: 700; color: var(--mb-text-muted); margin-right: 2px;">{{ $invoiceCurrency }}</span>{{ $invoiceTotal }}
                 </div>
+                @if($rawAlreadyPaid > 0.01)
+                    <div style="font-size: 11px; color: var(--mb-text-muted); margin-top: 2px;">
+                        Total: {{ $invoiceCurrency }} {{ $fullInvoiceFormatted }} &middot; Paid/Credited: {{ $invoiceCurrency }} {{ $alreadyPaidFormatted }}
+                    </div>
+                @endif
             </div>
         </div>
 
@@ -433,7 +503,7 @@
                     @php
                         $isActive = $loop->first;
                     @endphp
-                    <div id="mb-item-{{ $loop->index }}" class="mb-acc-item {{ $isActive ? 'is-active' : '' }}">
+                    <div id="mb-item-{{ $loop->index }}" class="mb-acc-item {{ $isActive ? 'is-active' : '' }}" data-bank-name="{{ htmlspecialchars($acc['name'], ENT_QUOTES, 'UTF-8') }}">
                         <!-- Accordion Header (Click to Toggle Collapse/Expand) -->
                         <button type="button" class="mb-acc-head" id="mb-head-{{ $loop->index }}"
                             onclick="(window.mbSelectBank || function(idx) {
@@ -563,6 +633,56 @@
         @endif
     </div>
 
+    <!-- 3b. Partial / Payment History Card (Shown when multiple or partial payments exist) -->
+    @if($txCollection->count() > 0 && ($txCollection->count() > 1 || $rawAlreadyPaid > 0.01 || $txCollection->contains(fn($t) => $t->isPartial())))
+        <div class="mb-box">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
+                <div style="font-size: 12px; font-weight: 700; text-transform: uppercase; color: var(--mb-text-muted);">
+                    Payment History (Invoice #{{ $invoiceId }})
+                </div>
+                <div style="font-size: 11px; color: var(--mb-text-muted);">
+                    {{ $txCollection->count() }} {{ $txCollection->count() === 1 ? 'submission' : 'submissions' }}
+                </div>
+            </div>
+            <div style="display: flex; flex-direction: column; gap: 8px;">
+                @foreach($txCollection as $txItem)
+                    <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; padding: 10px 12px; border-radius: 10px; background: var(--mb-card); border: 1px solid var(--mb-border); font-size: 12px;">
+                        <div>
+                            <div style="font-weight: 700; color: var(--mb-text);">
+                                {{ $txItem->currency ?: $invoiceCurrency }} {{ number_format((float) $txItem->amount, 2) }}
+                                <span style="font-family: monospace; font-size: 11px; font-weight: 600; color: var(--mb-text-muted); margin-left: 6px;">TRX: {{ $txItem->transaction_id }}</span>
+                            </div>
+                            @if(!empty($txItem->admin_notes) || !empty($txItem->decline_reason))
+                                <div style="font-size: 11px; color: var(--mb-text-muted); margin-top: 2px;">
+                                    {{ $txItem->decline_reason ?: $txItem->admin_notes }}
+                                </div>
+                            @endif
+                        </div>
+                        <div>
+                            @if($txItem->isVerified())
+                                <span style="font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 20px; background: rgba(16, 185, 129, 0.15); color: #10b981;">
+                                    {{ $txItem->getStatusLabel() }}
+                                </span>
+                            @elseif($txItem->isPendingVerification())
+                                <span style="font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 20px; background: rgba(245, 158, 11, 0.15); color: #f59e0b;">
+                                    Pending Verification
+                                </span>
+                            @elseif($txItem->isDeclined())
+                                <span style="font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 20px; background: rgba(239, 68, 68, 0.15); color: #ef4444;">
+                                    Declined
+                                </span>
+                            @else
+                                <span style="font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 20px; background: rgba(14, 165, 233, 0.15); color: #0ea5e9;">
+                                    {{ $txItem->getStatusLabel() }}
+                                </span>
+                            @endif
+                        </div>
+                    </div>
+                @endforeach
+            </div>
+        </div>
+    @endif
+
     <!-- 4. Payment Confirmation / Proof Form Card -->
     <div class="mb-box">
         @if($isVerified)
@@ -575,76 +695,159 @@
                 <p style="font-size: 12px; color: var(--mb-text-muted); margin: 4px 0 14px;">Your payment has been confirmed and this invoice is paid.</p>
                 <a href="{{ url('/invoices/' . $invoiceId) }}" class="mb-btn-submit" style="display: inline-block; width: auto; padding: 8px 18px; text-decoration: none; font-size: 13px;">View Invoice</a>
             </div>
-        @elseif($isPendingVerif)
-            <!-- Pending Verification State with Auto-Polling -->
-            <div style="padding: 10px 0;">
-                <div style="display: flex; align-items: flex-start; gap: 12px; padding: 14px; border-radius: 12px; background: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.3);">
-                    <div style="color: #f59e0b; margin-top: 2px;">
-                        <svg style="width: 20px; height: 20px; animation: spin 1s linear infinite;" fill="none" viewBox="0 0 24 24"><circle style="opacity: 0.25;" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path style="opacity: 0.75;" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"></path></svg>
-                    </div>
-                    <div style="font-size: 12px; color: var(--mb-text); flex: 1;">
-                        <div style="font-weight: 700; font-size: 13px; color: #f59e0b; margin-bottom: 2px;">Verification in Progress</div>
-                        <div>Your payment (TRX: <strong style="font-family: monospace;">{{ $transaction->transaction_id }}</strong>) has been submitted. Our team will verify and activate your order shortly.</div>
-                        <div style="font-size: 11px; color: var(--mb-text-muted); margin-top: 6px;">This page updates automatically once approved.</div>
-                    </div>
-                </div>
-
-                @if(!empty($whatsappPostPayUrl))
-                    <div style="text-align: center; margin-top: 14px;">
-                        <a href="{{ $whatsappPostPayUrl }}" target="_blank" rel="noopener noreferrer" class="mb-btn-wa" style="font-size: 12px; padding: 8px 14px;">
-                            <span>Send Screenshot on WhatsApp</span>
-                        </a>
-                    </div>
-                @endif
-            </div>
         @else
-            <!-- Payment Proof Submission Form -->
-            <form action="{{ route('multibankqr.submit-proof', $invoiceId) }}" method="POST" enctype="multipart/form-data">
-                @csrf
-                <div style="margin-bottom: 14px;">
-                    <div style="font-size: 14px; font-weight: 700; color: var(--mb-text);">Confirm Payment</div>
-                    <div style="font-size: 12px; color: var(--mb-text-muted); margin-top: 2px;">Enter your transaction reference after making the transfer.</div>
-                </div>
+            @if($isPendingVerif)
+                <!-- Pending Verification Banner with Auto-Polling -->
+                <div style="padding: 4px 0 12px 0;">
+                    <div style="display: flex; align-items: flex-start; gap: 12px; padding: 14px; border-radius: 12px; background: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.3);">
+                        <div style="color: #f59e0b; margin-top: 2px;">
+                            <svg style="width: 20px; height: 20px; animation: spin 1s linear infinite;" fill="none" viewBox="0 0 24 24"><circle style="opacity: 0.25;" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path style="opacity: 0.75;" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"></path></svg>
+                        </div>
+                        <div style="font-size: 12px; color: var(--mb-text); flex: 1;">
+                            <div style="font-weight: 700; font-size: 13px; color: #f59e0b; margin-bottom: 4px;">Verification in Progress</div>
+                            @foreach($pendingTxList as $pTx)
+                                <div style="margin-bottom: 2px;">
+                                    Submitted <strong>{{ $pTx->currency ?: $invoiceCurrency }} {{ number_format((float) $pTx->amount, 2) }}</strong>
+                                    (TRX: <strong style="font-family: monospace;">{{ $pTx->transaction_id }}</strong>)
+                                </div>
+                            @endforeach
+                            @if($uncoveredDue > 0.01)
+                                <div style="font-size: 11px; color: var(--mb-text-muted); margin-top: 4px;">
+                                    Remaining uncovered balance: <strong>{{ $invoiceCurrency }} {{ number_format($uncoveredDue, 2) }}</strong>. You can submit another payment proof below.
+                                </div>
+                            @else
+                                <div style="font-size: 11px; color: var(--mb-text-muted); margin-top: 6px;">This page updates automatically once reviewed.</div>
+                            @endif
+                        </div>
+                    </div>
 
-                @if($errors->any())
+                    @if(!empty($whatsappPostPayUrl))
+                        <div style="text-align: center; margin-top: 12px;">
+                            <a href="{{ $whatsappPostPayUrl }}" target="_blank" rel="noopener noreferrer" class="mb-btn-wa" style="font-size: 12px; padding: 8px 14px;">
+                                <span>Send Screenshot on WhatsApp</span>
+                            </a>
+                        </div>
+                    @endif
+
+                    @if($uncoveredDue <= 0.01)
+                        <div style="text-align: center; margin-top: 12px;">
+                            <button type="button" onclick="var w = document.getElementById('mbExtraProofWrap'); if (w) w.style.display = (w.style.display === 'none' ? 'block' : 'none');"
+                                    style="background: none; border: none; color: var(--mb-text-muted); font-size: 11px; font-weight: 600; cursor: pointer; text-decoration: underline;">
+                                Submit another split/partial payment proof
+                            </button>
+                        </div>
+                    @endif
+                </div>
+            @endif
+
+            <div id="mbExtraProofWrap" style="{{ ($isPendingVerif && $uncoveredDue <= 0.01) ? 'display: none; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--mb-border);' : '' }}">
+                @if($isFlagged && $latestFlagged)
+                    <div style="padding: 10px 14px; border-radius: 10px; background: rgba(14, 165, 233, 0.1); border: 1px solid rgba(14, 165, 233, 0.3); color: #0ea5e9; font-size: 12px; margin-bottom: 12px;">
+                        <strong>Action Required:</strong> {{ $latestFlagged->admin_notes ?: 'Please review your transaction details and submit an updated proof.' }}
+                    </div>
+                @elseif($isDeclined && $latestDeclined)
                     <div style="padding: 10px 14px; border-radius: 10px; background: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.3); color: #ef4444; font-size: 12px; margin-bottom: 12px;">
-                        @foreach($errors->all() as $err)
-                            <div>• {{ $err }}</div>
-                        @endforeach
+                        <strong>Previous Submission Declined:</strong> {{ $latestDeclined->decline_reason ?: 'Transaction details could not be verified.' }}
                     </div>
                 @endif
 
-                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-bottom: 12px;">
-                    <!-- Transaction ID -->
-                    <div>
-                        <label style="display: block; font-size: 11px; font-weight: 700; color: var(--mb-text-muted); text-transform: uppercase; margin-bottom: 4px;">
-                            Transaction ID / Reference (TRX) *
-                        </label>
-                        <input type="text" name="transaction_id" required placeholder="e.g. 1928374652" class="mb-input" style="font-family: monospace;">
+                <!-- Payment Proof Submission Form -->
+                <form action="{{ route('multibankqr.submit-proof', $invoiceId) }}" method="POST" enctype="multipart/form-data">
+                    @csrf
+                    <input type="hidden" name="bank_account_name" id="mbSelectedBankName" value="{{ htmlspecialchars($defaultBankName, ENT_QUOTES, 'UTF-8') }}">
+
+                    <div style="margin-bottom: 14px;">
+                        <div style="font-size: 14px; font-weight: 700; color: var(--mb-text);">Confirm Payment</div>
+                        <div style="font-size: 12px; color: var(--mb-text-muted); margin-top: 2px;">Enter the amount you transferred and your transaction reference. Partial payments are supported.</div>
                     </div>
 
-                    <!-- Sender Name / Phone -->
-                    <div>
-                        <label style="display: block; font-size: 11px; font-weight: 700; color: var(--mb-text-muted); text-transform: uppercase; margin-bottom: 4px;">
-                            Sender Name or Mobile Number *
-                        </label>
-                        <input type="text" name="sender_name" required placeholder="e.g. Ali or 03001234567" class="mb-input">
+                    @if($errors->any())
+                        <div style="padding: 10px 14px; border-radius: 10px; background: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.3); color: #ef4444; font-size: 12px; margin-bottom: 12px;">
+                            @foreach($errors->all() as $err)
+                                <div>• {{ $err }}</div>
+                            @endforeach
+                        </div>
+                    @endif
+
+                    <!-- Amount Paid (Prefilled Full Amount by Default, Optional to Change) -->
+                    <div style="margin-bottom: 12px;">
+                        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 4px;">
+                            <label for="mbAmountInput" style="font-size: 11px; font-weight: 700; color: var(--mb-text-muted); text-transform: uppercase;">
+                                Amount Paid ({{ $invoiceCurrency }}) <span style="font-weight: 500; text-transform: none;">(Optional to change)</span>
+                            </label>
+                            <div style="display: flex; gap: 6px;">
+                                <button type="button" class="mb-copy-pill" onclick="window.mbSetAmount({{ number_format($rawRemaining, 2, '.', '') }})">
+                                    Full Due ({{ $invoiceCurrency }} {{ number_format($rawRemaining, 2) }})
+                                </button>
+                                @if($defaultPayAmount >= 2)
+                                    <button type="button" class="mb-copy-pill" onclick="window.mbSetAmount({{ number_format($halfPayAmount, 2, '.', '') }})">
+                                        Half ({{ $invoiceCurrency }} {{ number_format($halfPayAmount, 2) }})
+                                    </button>
+                                @endif
+                            </div>
+                        </div>
+                        <input type="number"
+                               id="mbAmountInput"
+                               name="amount"
+                               step="0.01"
+                               min="0.01"
+                               max="{{ number_format($rawRemaining, 2, '.', '') }}"
+                               value="{{ old('amount', number_format($defaultPayAmount, 2, '.', '')) }}"
+                               placeholder="{{ number_format($defaultPayAmount, 2, '.', '') }}"
+                               data-remaining="{{ number_format($rawRemaining, 2, '.', '') }}"
+                               data-currency="{{ $invoiceCurrency }}"
+                               oninput="window.mbUpdatePartialHint()"
+                               class="mb-input"
+                               style="font-family: monospace; font-weight: 700;">
+                        <div id="mbPartialHint" style="font-size: 11px; color: var(--mb-text-muted); margin-top: 4px;">
+                            @if($defaultPayAmount < ($rawRemaining - 0.01))
+                                Partial payment: {{ $invoiceCurrency }} {{ number_format(max(0, $rawRemaining - $defaultPayAmount), 2) }} will remain due after verification.
+                            @else
+                                Full remaining balance prefilled. Change only if you paid a partial amount.
+                            @endif
+                        </div>
                     </div>
-                </div>
 
-                <!-- Proof Screenshot Upload -->
-                <div style="margin-bottom: 16px;">
-                    <label style="display: block; font-size: 11px; font-weight: 700; color: var(--mb-text-muted); text-transform: uppercase; margin-bottom: 4px;">
-                        Payment Screenshot / Receipt {{ $requireProofImage ? '*' : '(Optional)' }}
-                    </label>
-                    <input type="file" name="proof_image" {{ $requireProofImage ? 'required' : '' }} accept="image/jpeg,image/png,image/webp,image/gif,application/pdf" class="mb-input" style="padding: 6px;">
-                </div>
+                    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-bottom: 12px;">
+                        <!-- Transaction ID -->
+                        <div>
+                            <label style="display: block; font-size: 11px; font-weight: 700; color: var(--mb-text-muted); text-transform: uppercase; margin-bottom: 4px;">
+                                Transaction ID / Reference (TRX) *
+                            </label>
+                            <input type="text" name="transaction_id" value="{{ old('transaction_id') }}" required placeholder="e.g. 1928374652" class="mb-input" style="font-family: monospace;">
+                        </div>
 
-                <!-- Submit Button -->
-                <button type="submit" class="mb-btn-submit">
-                    Submit Payment Details
-                </button>
-            </form>
+                        <!-- Sender Name / Phone -->
+                        <div>
+                            <label style="display: block; font-size: 11px; font-weight: 700; color: var(--mb-text-muted); text-transform: uppercase; margin-bottom: 4px;">
+                                Sender Name or Mobile Number *
+                            </label>
+                            <input type="text" name="sender_name" value="{{ old('sender_name') }}" required placeholder="e.g. Ali or 03001234567" class="mb-input">
+                        </div>
+                    </div>
+
+                    <!-- Proof Screenshot Upload -->
+                    <div style="margin-bottom: 12px;">
+                        <label style="display: block; font-size: 11px; font-weight: 700; color: var(--mb-text-muted); text-transform: uppercase; margin-bottom: 4px;">
+                            Payment Screenshot / Receipt {{ $requireProofImage ? '*' : '(Optional)' }}
+                        </label>
+                        <input type="file" name="proof_image" {{ $requireProofImage ? 'required' : '' }} accept="image/jpeg,image/png,image/webp,image/gif,application/pdf" class="mb-input" style="padding: 6px;">
+                    </div>
+
+                    <!-- Optional Note -->
+                    <div style="margin-bottom: 16px;">
+                        <label style="display: block; font-size: 11px; font-weight: 700; color: var(--mb-text-muted); text-transform: uppercase; margin-bottom: 4px;">
+                            Note (Optional)
+                        </label>
+                        <input type="text" name="customer_notes" value="{{ old('customer_notes') }}" placeholder="e.g. Paid half now, or adjusted after server downgrade" class="mb-input">
+                    </div>
+
+                    <!-- Submit Button -->
+                    <button type="submit" class="mb-btn-submit">
+                        Submit Payment Details
+                    </button>
+                </form>
+            </div>
         @endif
     </div>
 
@@ -692,7 +895,7 @@
                 headers: { 'Accept': 'application/json' }
             });
             const data = await res.json();
-            if (data.is_paid || data.status === 'verified' || data.invoice_status === 'paid') {
+            if (data.is_paid || !data.has_pending || data.status === 'verified' || data.invoice_status === 'paid') {
                 clearInterval(pollInterval);
                 window.location.reload();
             }
