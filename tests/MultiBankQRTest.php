@@ -158,8 +158,8 @@ class MultiBankQRTest
         assert(!in_array('pakpay_hub_notice', $fieldNames), "getConfig removes raw HTML pakpay_hub_notice placeholder");
         assert(!in_array('acc1_name', $fieldNames), "getConfig removes old acc1 clutter field");
         assert(!in_array('acc4_currency', $fieldNames), "getConfig removes old acc4 clutter field");
-        assert(\Paymenter\Extensions\Gateways\MultiBankQR\MultiBankQR::VERSION === '1.5.0', "Version bumped to 1.5.0");
-        echo "✓ Gateway Setup Decluttered: 5 clean fields, zero raw HTML placeholders, v1.5.0\n";
+        assert(\Paymenter\Extensions\Gateways\MultiBankQR\MultiBankQR::VERSION === '1.5.1', "Version bumped to 1.5.1");
+        echo "✓ Gateway Setup Decluttered: 5 clean fields, zero raw HTML placeholders, v1.5.1\n";
 
         // 9. Raw QR Payload with tokens
         $rawPayload = "00020101021132480016A0000007270401145204541153035865404{amount}5802PK5914Merchant Title6006Lahore62170113INV-{invoice_id}6304";
@@ -255,7 +255,7 @@ class MultiBankQRTest
         $ctrlSrc = file_get_contents(__DIR__ . '/../Http/Controllers/MultiBankController.php');
         assert(!str_contains($ctrlSrc, "updateOrCreate(\n                ['invoice_id' => \$invoice->id]"), "MultiBankController allows multiple transactions per invoice");
         assert(str_contains($ctrlSrc, "MultiBankTransaction::create("), "MultiBankController creates distinct transaction rows");
-        assert(str_contains($payBlade, 'name="amount"') && str_contains($payBlade, 'mbSetAmount') && str_contains($payBlade, 'mbPartialHint'), "pay.blade.php supports partial payment amount entry & quick-fill");
+        assert(str_contains($payBlade, 'name="amount"') && str_contains($payBlade, 'mbPartialHint') && !str_contains($payBlade, 'mbSetAmount'), "pay.blade.php supports partial payment amount entry without 100%/50% quick-fill buttons");
         assert(str_contains($payBlade, 'Optional to change') && str_contains($payBlade, 'id="mbAmountInput"') && !preg_match('/id="mbAmountInput"[^>]*\brequired\b/', $payBlade), "pay.blade.php prefills full amount and makes changing optional");
         $pakpayContentUpdated = file_get_contents(__DIR__ . '/../resources/views/admin/pakpay-content.blade.php');
         $trxContentUpdated = file_get_contents(__DIR__ . '/../resources/views/admin/transactions.blade.php');
@@ -263,7 +263,7 @@ class MultiBankQRTest
         assert(!str_contains($trxContentUpdated, 'JSON.stringify('), "transactions.blade.php stays safe from JSON.stringify in onclick");
         assert(str_contains($trxContentUpdated, 'approveTrxModal') && str_contains($pakpayContentUpdated, 'hubApproveModal'), "Admin views include partial approval amount modals");
         assert(str_contains($trxContentUpdated, 'trx_log_modal_amount_input') && str_contains($pakpayContentUpdated, 'log_modal_amount_input'), "Admin Payment Verification Log modals include prefilled editable amount input");
-        echo "✓ Partial Payments & Server Downgrade Support (Multi-Tx, Breakdown, Quick-Fill & Admin Approval Modal)\n";
+        echo "✓ Partial Payments & Server Downgrade Support (Multi-Tx, Breakdown & Admin Approval Modal)\n";
 
         echo "\n🎉 All Pakistani & Security tests passed successfully!\n";
     }

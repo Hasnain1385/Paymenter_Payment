@@ -39,14 +39,14 @@ if (!class_exists('App\Attributes\ExtensionMeta')) {
 #[ExtensionMeta(
     name: 'PakPay - Bank Transfer & QR Gateway',
     description: 'Accept Pakistani bank & mobile wallet payments (Raast, Meezan, Easypaisa, JazzCash, SadaPay, NayaPay) with scanned static QR codes, partial payment & downgrade support, WhatsApp & Discord support buttons, and instant admin verification.',
-    version: '1.5.0',
+    version: '1.5.1',
     author: 'Hasnain1385',
     url: 'https://github.com/Hasnain1385/Paymenter_Payment',
     icon: 'https://raw.githubusercontent.com/Hasnain1385/Paymenter_Payment/main/logo.png'
 )]
 class MultiBankQR extends Gateway
 {
-    public const VERSION = '1.5.0';
+    public const VERSION = '1.5.1';
     public const CREDIT_NAME = 'Nain Digital Services';
     public const CREDIT_URL  = ''; // Set website URL (https://...) to activate admin watermark backlink
 

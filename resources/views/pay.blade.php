@@ -29,7 +29,6 @@
 
     $uncoveredDue = max(0.0, round($rawRemaining - $pendingSumVal, 2));
     $defaultPayAmount = $uncoveredDue > 0.01 ? $uncoveredDue : $rawRemaining;
-    $halfPayAmount = round($defaultPayAmount / 2, 2);
     $defaultBankName = (!empty($accounts) && isset($accounts[0]['name'])) ? $accounts[0]['name'] : 'Bank Transfer / Raast';
 @endphp
 
@@ -292,13 +291,6 @@
         function mbSelectBank(idx) {
             window.mbSelectBank(idx);
         }
-
-        window.mbSetAmount = function(val) {
-            var input = document.getElementById('mbAmountInput');
-            if (!input) return;
-            input.value = Number(val).toFixed(2);
-            window.mbUpdatePartialHint();
-        };
 
         window.mbUpdatePartialHint = function() {
             var input = document.getElementById('mbAmountInput');
@@ -758,7 +750,7 @@
 
                     <div style="margin-bottom: 14px;">
                         <div style="font-size: 14px; font-weight: 700; color: var(--mb-text);">Confirm Payment</div>
-                        <div style="font-size: 12px; color: var(--mb-text-muted); margin-top: 2px;">Enter the amount you transferred and your transaction reference. Partial payments are supported.</div>
+                        <div style="font-size: 12px; color: var(--mb-text-muted); margin-top: 2px;">Enter your transaction reference after making the transfer.</div>
                     </div>
 
                     @if($errors->any())
@@ -771,21 +763,9 @@
 
                     <!-- Amount Paid (Prefilled Full Amount by Default, Optional to Change) -->
                     <div style="margin-bottom: 12px;">
-                        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 4px;">
-                            <label for="mbAmountInput" style="font-size: 11px; font-weight: 700; color: var(--mb-text-muted); text-transform: uppercase;">
-                                Amount Paid ({{ $invoiceCurrency }}) <span style="font-weight: 500; text-transform: none;">(Optional to change)</span>
-                            </label>
-                            <div style="display: flex; gap: 6px;">
-                                <button type="button" class="mb-copy-pill" onclick="window.mbSetAmount({{ number_format($rawRemaining, 2, '.', '') }})">
-                                    Full Due ({{ $invoiceCurrency }} {{ number_format($rawRemaining, 2) }})
-                                </button>
-                                @if($defaultPayAmount >= 2)
-                                    <button type="button" class="mb-copy-pill" onclick="window.mbSetAmount({{ number_format($halfPayAmount, 2, '.', '') }})">
-                                        Half ({{ $invoiceCurrency }} {{ number_format($halfPayAmount, 2) }})
-                                    </button>
-                                @endif
-                            </div>
-                        </div>
+                        <label for="mbAmountInput" style="display: block; font-size: 11px; font-weight: 700; color: var(--mb-text-muted); text-transform: uppercase; margin-bottom: 4px;">
+                            Amount Paid ({{ $invoiceCurrency }}) <span style="font-weight: 500; text-transform: none;">(Optional to change)</span>
+                        </label>
                         <input type="number"
                                id="mbAmountInput"
                                name="amount"
